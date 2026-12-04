@@ -1,0 +1,228 @@
+{{- if .Values.eval.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-{{ .Values.eval.name }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: {{ .Values.eval.name }}
+{{- with .Values.certificates.deploymentAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+{{- end }}
+spec:
+  replicas: {{ .Values.eval.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "agenticFabric.selectorLabels" . | nindent 6 }}
+      app: {{ .Values.eval.name }}
+  template:
+    metadata:
+      labels:
+        {{- include "agenticFabric.labels" . | nindent 8 }}
+        app: {{ .Values.eval.name }}
+    spec:
+      {{- include "agenticFabric.podSettings" . | nindent 6 }}
+      {{- include "agenticFabric.pull.secret" . | nindent 6 }}
+      {{- include "agenticFabric.initPostgres" (list . "eval") | nindent 6 }}
+      volumes:
+{{- include "agenticFabric.authorization.volumes" (dict "ctx" . "signsSystemJwt" true) | nindent 8 }}
+{{- include "agenticFabric.tls.volumes" . | nindent 8 }}
+      containers:
+        - name: {{ .Values.eval.name }}
+          {{- include "agenticFabric.containerSecurityContext" . | nindent 10 }}
+          {{- include "agenticFabric.image" (list . .Values.eval) | nindent 10 }}
+          {{- include "agenticFabric.imagePullPolicy" (list . .Values.eval) | nindent 10 }}
+          command:
+            - sh
+            - -c
+            - |
+              export POSTGRES_ENCODED_PASSWORD=$(python -c "import urllib.parse, os; print(urllib.parse.quote(os.environ['POSTGRES_PASSWORD']))")
+              export VALKEY_ENCODED_PASSWORD=$(python -c "import urllib.parse, os; print(urllib.parse.quote(os.environ['VALKEY_PASSWORD']))")
+              export POSTGRES_DSN="postgresql://$POSTGRES_USER:$POSTGRES_ENCODED_PASSWORD@$POSTGRES_HOST:$POSTGRES_PORT/$POSTGRES_DB"
+              export VALKEY_URL="redis://:$VALKEY_ENCODED_PASSWORD@$VALKEY_HOST:$VALKEY_PORT/0"
+              # entrypoint.sh sets TLS_ENV_PREFIX=EVAL_ and --loop asyncio, then execs serve-listener.sh
+              exec /app/docker/entrypoint.sh
+          ports:
+            - containerPort: {{ include "agenticFabric.containerPort" (list . 8000) }}
+              name: {{ include "agenticFabric.portName" . }}
+{{- include "agenticFabric.probes" (dict "ctx" . "path" "/health") | nindent 10 }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "agenticFabric.fullname" . }}-common-configmap
+          env:
+{{- include "agenticFabric.valkeyEnvConfigWithFallback" (list . "eval") | nindent 12 }}
+{{- include "agenticFabric.postgresEnvConfigWithFallback" (list . "eval") | nindent 12 }}
+{{- include "agenticFabric.authorization.env" (dict "ctx" . "signsSystemJwt" true) | nindent 12 }}
+{{- include "agenticFabric.tls.listenerEnv" (dict "ctx" . "prefix" "EVAL_" "httpPort" 8000) | nindent 12 }}
+{{- include "agenticFabric.tls.trustEnv" . | nindent 12 }}
+            - name: LITELLM_ENDPOINT
+              value: {{ include "agenticFabric.buildURLFromConfig" (list . "aiGateway") | quote }}
+            - name: EVAL_LITELLM_ENDPOINT
+              value: {{ include "agenticFabric.buildURLFromConfig" (list . "aiGateway") | quote }}
+            - name: LITELLM_MODEL_NAME
+              value: {{ .Values.eval.litellmModelName | default "fast-chat" | quote }}
+            - name: LOG_LEVEL
+              value: "INFO"
+            - name: LANGFUSE_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "agenticFabric.langfuse.keysSecretName" . }}
+                  key: LANGFUSE_PUBLIC_KEY
+            - name: LANGFUSE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "agenticFabric.langfuse.keysSecretName" . }}
+                  key: LANGFUSE_SECRET_KEY
+            - name: LANGFUSE_BASE_URL
+              value: {{ include "agenticFabric.langfuse.host" . | quote }}
+            - name: LANGFUSE_PUSH_EVALUATIONS
+              value: "false"
+            - name: VALKEY_STREAM_NAME
+              value: "eval:task-stream"
+            - name: VALKEY_CONSUMER_GROUP
+              value: "eval:workers"
+            - name: TASK_RESULT_TTL_DAYS
+              value: "7"
+            - name: TASK_MAX_RETRIES
+              value: "3"
+            - name: ENABLE_EMBEDDED_WORKER
+              value: "true"
+            - name: WORKER_CONCURRENCY
+              value: "2"
+            - name: UNO_INVOKE_BASE_URL
+              value: {{ .Values.eval.unoInvokeBaseUrl | default (include "agenticFabric.buildURLFromConfig" (list . "runner")) | quote }}
+            - name: UNO_INVOKE_TLS_VERIFY
+              value: {{ .Values.eval.unoInvokeTlsVerify | default "false" | quote }}
+            - name: ASAP_RUNTIME_BASE_URL
+              value: {{ .Values.eval.runtimeBaseUrl | default "" | quote }}
+            - name: ALLOWED_AGENT_ENDPOINT_PREFIXES
+              value: {{ .Values.eval.allowedAgentEndpointPrefixes | default (printf "%s,%s" (include "agenticFabric.buildURLFromConfig" (list . "runner")) (.Values.eval.runtimeBaseUrl | default "")) | trimSuffix "," | quote }}
+            - name: AGNTCY_DIRECTORY_URL
+              value: {{ .Values.eval.directoryUrl | default (include "agenticFabric.buildURLFromConfig" (list . "agntcy")) | quote }}
+            - name: AGNTCY_OCI_REGISTRY_URL
+              value: {{ .Values.eval.ociRegistryUrl | default (include "agenticFabric.buildURLFromConfig" (list . "ociRegistry")) | quote }}
+            - name: AGNTCY_OCI_REPOSITORY
+              value: {{ .Values.eval.ociRepository | default .Values.config.ociRegistry.agntcyRepository | quote }}
+            - name: AGNTCY_DIRECTORY_TIMEOUT_SECONDS
+              value: {{ .Values.eval.directoryTimeoutSeconds | default 20 | quote }}
+            - name: AGNTCY_CACHE_TTL_SECONDS
+              value: {{ .Values.eval.cacheTtlSeconds | default 30 | quote }}
+          resources:
+            {{- toYaml .Values.eval.resources | nindent 12 }}
+          volumeMounts:
+{{- include "agenticFabric.tls.volumeMounts" . | nindent 12 }}
+{{- include "agenticFabric.authorization.volumeMounts" (dict "ctx" . "signsSystemJwt" true) | nindent 12 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-{{ .Values.eval.workerName }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: {{ .Values.eval.workerName }}
+spec:
+  replicas: {{ .Values.eval.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "agenticFabric.selectorLabels" . | nindent 6 }}
+      app: {{ .Values.eval.workerName }}
+  template:
+    metadata:
+      labels:
+        {{- include "agenticFabric.labels" . | nindent 8 }}
+        app: {{ .Values.eval.workerName }}
+    spec:
+      {{- include "agenticFabric.podSettings" . | nindent 6 }}
+      {{- include "agenticFabric.pull.secret" . | nindent 6 }}
+      volumes:
+{{- include "agenticFabric.authorization.volumes" (dict "ctx" . "signsSystemJwt" true) | nindent 8 }}
+{{- include "agenticFabric.tls.caVolume" . | nindent 8 }}
+      containers:
+        - name: {{ .Values.eval.workerName }}
+          {{- include "agenticFabric.containerSecurityContext" . | nindent 10 }}
+          {{- include "agenticFabric.image" (list . .Values.eval) | nindent 10 }}
+          {{- include "agenticFabric.imagePullPolicy" (list . .Values.eval) | nindent 10 }}
+          command:
+            - sh
+            - -c
+            - |
+              export POSTGRES_ENCODED_PASSWORD=$(python -c "import urllib.parse, os; print(urllib.parse.quote(os.environ['POSTGRES_PASSWORD']))")
+              export VALKEY_ENCODED_PASSWORD=$(python -c "import urllib.parse, os; print(urllib.parse.quote(os.environ['VALKEY_PASSWORD']))")
+              export POSTGRES_DSN="postgresql://$POSTGRES_USER:$POSTGRES_ENCODED_PASSWORD@$POSTGRES_HOST:$POSTGRES_PORT/$POSTGRES_DB?sslmode=$PGSSLMODE"
+              export VALKEY_URL="redis://:$VALKEY_ENCODED_PASSWORD@$VALKEY_HOST:$VALKEY_PORT/0"
+              export LITELLM_ENDPOINT="${EVAL_LITELLM_ENDPOINT:-${LITELLM_ENDPOINT:-}}"
+              export LITELLM_MODEL_NAME="${EVAL_LITELLM_MODEL_NAME:-${LITELLM_MODEL_NAME:-}}"
+              python -m worker.main
+          envFrom:
+            - configMapRef:
+                name: {{ include "agenticFabric.fullname" . }}-common-configmap
+          env:
+{{- include "agenticFabric.valkeyEnvConfigWithFallback" (list . "eval") | nindent 12 }}
+{{- include "agenticFabric.postgresEnvConfigWithFallback" (list . "eval") | nindent 12 }}
+{{- include "agenticFabric.authorization.env" (dict "ctx" . "signsSystemJwt" true) | nindent 12 }}
+{{- include "agenticFabric.tls.trustEnv" . | nindent 12 }}
+            - name: LITELLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "agenticFabric.sensitiveConfigSecretName" . }}
+                  key: EVAL_LITELLM_API_KEY
+            - name: LITELLM_ENDPOINT
+              value: {{ .Values.eval.litellmEndpoint | default "" | quote }}
+            - name: LITELLM_MODEL_NAME
+              value: {{ .Values.eval.litellmModelName | default "" | quote }}
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "agenticFabric.sensitiveConfigSecretName" . }}
+                  key: GEMINI_API_KEY
+            - name: LOG_LEVEL
+              value: "INFO"
+            - name: LANGFUSE_PUBLIC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "agenticFabric.langfuse.keysSecretName" . }}
+                  key: LANGFUSE_PUBLIC_KEY
+            - name: LANGFUSE_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "agenticFabric.langfuse.keysSecretName" . }}
+                  key: LANGFUSE_SECRET_KEY
+            - name: LANGFUSE_BASE_URL
+              value: {{ include "agenticFabric.langfuse.host" . | quote }}
+            - name: LANGFUSE_PUSH_EVALUATIONS
+              value: "false"
+            - name: VALKEY_STREAM_NAME
+              value: "eval:task-stream"
+            - name: VALKEY_CONSUMER_GROUP
+              value: "eval:workers"
+            - name: WORKER_CONCURRENCY
+              value: "4"
+            - name: TASK_RESULT_TTL_DAYS
+              value: "7"
+            - name: TASK_MAX_RETRIES
+              value: "3"
+            - name: UNO_INVOKE_BASE_URL
+              value: {{ .Values.eval.unoInvokeBaseUrl | default (include "agenticFabric.buildURLFromConfig" (list . "runner")) | quote }}
+            - name: UNO_INVOKE_TLS_VERIFY
+              value: {{ .Values.eval.unoInvokeTlsVerify | default "false" | quote }}
+            - name: ASAP_RUNTIME_BASE_URL
+              value: {{ .Values.eval.runtimeBaseUrl | default "" | quote }}
+            - name: ALLOWED_AGENT_ENDPOINT_PREFIXES
+              value: {{ .Values.eval.allowedAgentEndpointPrefixes | default (printf "%s,%s" (include "agenticFabric.buildURLFromConfig" (list . "runner")) (.Values.eval.runtimeBaseUrl | default "")) | trimSuffix "," | quote }}
+            - name: AGNTCY_DIRECTORY_URL
+              value: {{ .Values.eval.directoryUrl | default (include "agenticFabric.buildURLFromConfig" (list . "agntcy")) | quote }}
+            - name: AGNTCY_OCI_REGISTRY_URL
+              value: {{ .Values.eval.ociRegistryUrl | default (include "agenticFabric.buildURLFromConfig" (list . "ociRegistry")) | quote }}
+            - name: AGNTCY_OCI_REPOSITORY
+              value: {{ .Values.eval.ociRepository | default .Values.config.ociRegistry.agntcyRepository | quote }}
+            - name: AGNTCY_DIRECTORY_TIMEOUT_SECONDS
+              value: {{ .Values.eval.directoryTimeoutSeconds | default 20 | quote }}
+            - name: AGNTCY_CACHE_TTL_SECONDS
+              value: {{ .Values.eval.cacheTtlSeconds | default 30 | quote }}
+          resources:
+            {{- toYaml .Values.eval.resources | nindent 12 }}
+          volumeMounts:
+{{- include "agenticFabric.tls.caVolumeMount" . | nindent 12 }}
+{{- include "agenticFabric.authorization.volumeMounts" (dict "ctx" . "signsSystemJwt" true) | nindent 12 }}
+{{- end }}

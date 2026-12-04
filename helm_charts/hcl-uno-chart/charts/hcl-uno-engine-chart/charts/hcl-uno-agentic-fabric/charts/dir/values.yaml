@@ -1,0 +1,757 @@
+# Copyright AGNTCY Contributors (https://github.com/agntcy)
+# SPDX-License-Identifier: Apache-2.0
+
+apiserver:
+  image:
+    repository: ghcr.io/agntcy/dir-apiserver
+    tag: v1.7.0
+    pullPolicy: IfNotPresent
+    #pullSecrets:
+    #  - name: regcred
+
+  service:
+    type: NodePort # Default for local/dev - change to ClusterIP for cloud with Ingress
+
+  # HTTP Gateway configuration (grpc-gateway)
+  # Exposes gRPC services over HTTP/JSON via grpc-gateway sidecar
+  # The values are automatically injected into the server configuration
+  httpGateway:
+    # Enable the HTTP gateway
+    # Default: false
+    enabled: false
+
+    ## Public URL for the HTTP gateway (optional)
+    # This is the URL that clients will use to access the HTTP gateway.
+    # It is used in the server configuration for generating correct links and CORS settings.
+    publicURL: "example.com"
+
+    # Display title for the embedded AI Catalog UI (served via /ui/config.json).
+    catalogTitle: "AI Catalog"
+
+    # Port for the HTTP gateway endpoint
+    # Default: 8889
+    port: 8889
+
+    # Service configuration for HTTP gateway traffic (separate from gRPC service)
+    service:
+      # Service type: ClusterIP, NodePort, LoadBalancer
+      type: ClusterIP
+      # nodePort: 30889
+      annotations: {}
+
+    # Ingress configuration for HTTP gateway
+    ingress:
+      enabled: false
+      className: ""
+      annotations: {}
+      hosts:
+        - host: chart-example.local
+          paths:
+            - path: /
+              pathType: Prefix
+      tls: []
+
+  # Prometheus metrics configuration
+  # This section configures BOTH the application metrics server AND Kubernetes service
+  # The values are automatically injected into the server configuration
+  metrics:
+    # Enable Prometheus metrics collection
+    # Default: true (recommended for production)
+    enabled: true
+
+    # Port for Prometheus metrics endpoint
+    # Used for both the application listen address and Kubernetes service port
+    # Default: 9090
+    port: 9090
+
+    # ServiceMonitor for Prometheus Operator (optional)
+    # Creates a ServiceMonitor resource for automatic Prometheus discovery
+    serviceMonitor:
+      enabled: false
+      interval: 30s
+      scrapeTimeout: 10s
+      labels: {}
+
+  # Routing service configuration for P2P networking
+  routingService:
+    # Service type for routing/P2P traffic
+    # Options: ClusterIP, NodePort, LoadBalancer
+    # Recommended for cloud: LoadBalancer (for stable external IP/DNS)
+    # Default for local/dev: NodePort (inherits from service.type if not set)
+    # Set to LoadBalancer for production cloud deployments:
+    # type: LoadBalancer
+
+    # Cloud provider for automatic annotation configuration
+    # Options: "aws", "gcp", "azure", or leave empty for no auto-configuration
+    # When set, provider-specific LoadBalancer annotations are rendered on the
+    # routing Service manifest.
+    # Examples:
+    #   cloudProvider: "aws"    # Auto-configures AWS NLB with internet-facing scheme
+    #   cloudProvider: "gcp"    # Auto-configures GCP External Load Balancer
+    #   cloudProvider: "azure"  # Auto-configures Azure public Load Balancer
+    # cloudProvider: ""
+
+    # AWS-specific configuration (only used when cloudProvider: "aws")
+    # aws:
+    #   internal: false  # Set to true for internal NLB
+    #   nlbTargetType: "instance"  # Or "ip" for IP-based targets
+
+    # GCP-specific configuration (only used when cloudProvider: "gcp")
+    # gcp:
+    #   internal: false  # Set to true for internal load balancer
+    #   backendConfig: ""  # Optional BackendConfig resource name
+
+    # Azure-specific configuration (only used when cloudProvider: "azure")
+    # azure:
+    #   internal: false  # Set to true for internal load balancer
+    #   resourceGroup: ""  # Optional resource group name
+
+    # Optional: Static IP (must be reserved in cloud provider first)
+    # loadBalancerIP: ""
+
+    # Optional: Preserve client source IPs (recommended for P2P)
+    # externalTrafficPolicy: Local
+
+    # Optional: Fixed NodePort (only used when type is NodePort)
+    # nodePort: 30555
+
+    # Optional: Additional custom annotations (merged with provider annotations)
+    # Custom annotations override provider-generated ones
+    # Example:
+    # annotations:
+    #   external-dns.alpha.kubernetes.io/hostname: "prod.routing.example.com"
+
+  # Authorization policy file content (separate from config)
+  # This is written to authz_policies.csv file, not part of the server config struct
+  authz_policies_csv: |
+    p,example.org,*
+    p,*,/agntcy.dir.store.v1.StoreService/Pull
+    p,*,/agntcy.dir.store.v1.StoreService/PullReferrer
+    p,*,/agntcy.dir.store.v1.StoreService/Lookup
+    p,*,/agntcy.dir.sync.v1.SyncService/RequestRegistryCredentials
+
+  # Server configuration (maps directly to server config.go Config struct)
+  config:
+    # listen_address: "0.0.0.0:8888"
+
+    # Authentication settings (handles identity verification)
+    # Supports both X.509 (X.509-SVID) and JWT (JWT-SVID) authentication
+    authn:
+      # Enable authentication
+      enabled: false
+      # Authentication mode: "x509" or "jwt"
+      # - x509: Uses X.509-SVID from mutual TLS peer certificates
+      # - jwt: Uses JWT-SVID from Authorization header
+      mode: "x509"
+      # SPIFFE Workload API socket path (injected by SPIRE agent)
+      socket_path: "unix:///run/spire/agent-sockets/api.sock"
+      # Expected audiences for JWT validation (only used in JWT mode)
+      audiences:
+        - "spiffe://example.org/dir-server"
+
+    # Authorization settings (handles access control policies)
+    # Requires authentication to be enabled first
+    authz:
+      # Enable authorization policies
+      enabled: false
+
+      # Path to the authorization policy file
+      enforcer_policy_file_path: "/etc/agntcy/dir/authz_policies.csv"
+
+    # Store settings for the storage backend.
+    store:
+      # Storage provider to use.
+      provider: "oci"
+
+      # OCI-backed store
+      oci:
+        # Path to a local directory that will be to hold data instead of remote.
+        # If this is set to non-empty value, only local store will be used.
+        # local_dir: ""
+
+        # Cache directory to use for metadata.
+        # cache_dir: ""
+
+        # Registry address the apiserver dials for its own store operations.
+        # Leave empty when zot.enabled=true (the default) to auto-resolve to the
+        # bundled Zot subchart's in-cluster service. Set explicitly to use an
+        # external OCI registry (ECR, GCR, GHCR, Harbor, etc.).
+        registry_address: ""
+
+        # Registry address advertised to remote peers, both in the
+        # RequestRegistryCredentials response and as the routing /oci/ multiaddr.
+        # Set this to the publicly reachable endpoint (e.g. an ingress in front of
+        # Zot) so the apiserver can keep dialing the in-cluster service above
+        # instead of hairpinning through the public ingress.
+        # Empty means peers are given registry_address, which is the right
+        # behavior when the registry is already public (GHCR, ECR, ...).
+        advertised_registry_address: ""
+
+        # TLS mode advertised with advertised_registry_address: true tells peers
+        # to use plain HTTP. Independent of auth_config.insecure below, since the
+        # in-cluster endpoint is typically HTTP while the public one is HTTPS.
+        # Ignored when advertised_registry_address is empty, and when that
+        # address spells out an http:// or https:// scheme, which wins.
+        advertised_insecure: false
+
+        # OCI repository where records are stored as tags, manifests, and blobs.
+        # Defaults to "dir" when zot.enabled=true and this field is empty.
+        repository_name: ""
+
+        # Auth credentials to use.
+        auth_config:
+          insecure: "true"
+          # access_token: ""
+          # refresh_token: ""
+
+    # Routing settings for the peer-to-peer network.
+    routing:
+      # Address to use for routing
+      listen_address: "/ip4/0.0.0.0/tcp/5555"
+
+      # Path to private key file for peer ID.
+      # key_path: /tmp/agntcy-dir/node.privkey
+
+      # Nodes to use for bootstrapping of the DHT.
+      # We read initial routing tables here and get introduced
+      # to the network. Set to [] to make this server act as a bootstrap node.
+      # Default points to the Agntcy Directory testbed bootstrap node.
+      bootstrap_peers:
+        - /dns4/routing.ads.outshift.io/tcp/5555/p2p/12D3KooWLf9p3cedc86xGQBaqak6rAFmQk1HxKAK1yh7umHE3amu
+
+      # GossipSub configuration for efficient label announcements
+      # When enabled, labels are propagated via GossipSub mesh to ALL subscribed peers
+      # When disabled, falls back to DHT+Pull mechanism (higher bandwidth, limited reach)
+      # Default: true (recommended for production)
+      gossipsub:
+        enabled: true
+
+      # DHT-based record + referrer autosync.
+      # Deny-by-default: when enabled, only records announced by a peer in
+      # peerlist are pulled and ingested locally over the libp2p/DHT transport.
+      # peerlist is a list of trusted source peers (by libp2p peer ID) and is
+      # configured via values/config only (not a single environment variable).
+      autosync:
+        enabled: false
+        # peerlist:
+        #   - peer: "12D3KooW...peerID1"
+        #   - peer: "12D3KooW...peerID2"
+
+      # Circuit-relay v2 for NAT traversal.
+      # relay_service: run a relay service on this node so it can relay traffic
+      #   for NAT'd peers. Enable only on publicly-reachable nodes (e.g. the
+      #   bootstrap nodes); it consumes bandwidth on behalf of other peers.
+      # static_relays: relays this node uses (as AutoRelay static relays) to
+      #   obtain a circuit address when it is behind NAT.
+      relay_service: false
+      # static_relays:
+      #   - "/dns4/relay.example.com/tcp/5555/p2p/<relay-peer-id>"
+      # force_reachability_private: assume this node is behind NAT so AutoRelay
+      #   proactively reserves a relay and advertises a circuit address (direct
+      #   dials + hole punching are still preferred). Enable only on NAT'd nodes.
+      force_reachability_private: false
+      # force_reachability_public: assume this node is publicly reachable.
+      #   REQUIRED on a relay node (relay_service: true) behind a cloud load
+      #   balancer — the circuit-relay v2 hop service only starts when reachability
+      #   is Public, and AutoNAT cannot self-confirm this behind an LB. Enable only
+      #   on genuinely public nodes. Mutually exclusive with
+      #   force_reachability_private.
+      force_reachability_public: false
+
+    # Sync configuration
+    sync:
+      # Authentication configuration for sync operations
+      auth_config: {}
+
+    # Publication configuration
+    publication:
+      # How frequently the scheduler checks for pending publications
+      scheduler_interval: "1h"
+
+      # Maximum number of publication workers running concurrently
+      worker_count: 1
+
+      # Timeout for individual publication operations
+      worker_timeout: "30m"
+
+    # Events configuration
+    events:
+      # Channel buffer size per subscriber
+      # Larger buffers allow subscribers to fall behind temporarily without dropping events
+      # Default: 100
+      subscriber_buffer_size: 100
+
+      # Enable logging when events are dropped due to slow consumers
+      # Default: true
+      log_slow_consumers: true
+
+      # Enable debug logging of all published events (verbose in production)
+      # Default: false
+      log_published_events: false
+
+    # Rate limiting configuration
+    # Protects the server from abuse and resource exhaustion using token bucket algorithm
+    ratelimit:
+      # Enable rate limiting middleware
+      # Default: false (disabled for development/testing)
+      enabled: false
+
+      # Global rate limit (applies to all requests regardless of client)
+      # Set both to 0 to disable global limiting
+      # global_rps: 0       # Requests per second (float, e.g., 1000.0)
+      # global_burst: 0     # Burst capacity (int, e.g., 2000)
+
+      # Per-client rate limit (tracked by SPIFFE ID from mTLS)
+      # Default values shown below are reasonable for production
+      # Set both to 0 to disable per-client limiting
+      per_client_rps: 100 # Requests per second per client (float)
+      per_client_burst: 200 # Burst capacity per client (int)
+
+      # Per-method rate limit overrides (optional)
+      # Allows fine-grained control over specific gRPC methods
+      # Note: These can only be configured via Helm values, not environment variables
+      # method_limits:
+      #   "/agntcy.dir.store.v1.StoreService/CreateRecord":
+      #     rps: 50      # Lower limit for expensive operations
+      #     burst: 100
+      #   "/agntcy.dir.store.v1.StoreService/PullRecord":
+      #     rps: 200     # Higher limit for read operations
+      #     burst: 400
+
+    # Database configuration (PostgreSQL)
+    # These values configure the database connection for apiserver and reconciler.
+    #
+    # When postgresql.enabled=true (the default), the chart helpers auto-resolve
+    # the host to the bundled subchart's in-cluster Service:
+    #   "<release-name>-postgresql.<namespace>.svc.cluster.local"
+    # An explicit host below always takes precedence over auto-resolution.
+    #
+    # For external PostgreSQL, set postgresql.enabled=false and specify host
+    # explicitly below.
+    database:
+      # Database type (only postgres is supported)
+      type: "postgres"
+      postgres:
+        # PostgreSQL host address pointing to Agentic PostgreSQL
+        host: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-" }}-primary'
+
+        # PostgreSQL port
+        port: 5432
+
+        # Database name
+        database: "agntcy"
+
+        # SSL mode for PostgreSQL connection
+        ssl_mode: "require"
+
+    # OASF API validation configuration
+    oasf_api_validation:
+      # Schema URL for API-based validation
+      # Default: https://schema.oasf.outshift.com (public OASF server)
+      # To use the OASF instance deployed with this chart (when apiserver.oasf.enabled: true):
+      #   schema_url: "http://<release-name>-ingress-controller.<namespace>.svc.cluster.local"
+      # Example: schema_url: "http://dir-ingress-controller.dir-server.svc.cluster.local"
+      schema_url: "https://schema.oasf.outshift.com"
+
+      # Disable API validation (use embedded schema validation instead)
+      # When true, uses embedded schemas for validation (no HTTP calls to OASF server)
+      # Default: false
+      disable: false
+
+  # SPIRE configuration
+  spire:
+    enabled: false
+    trustDomain: example.org
+
+    # SPIRE controller className for ClusterSPIFFEID matching
+    #
+    # REQUIRED: The className field is mandatory for ClusterSPIFFEID resources.
+    # The SPIRE controller manager uses className to match ClusterSPIFFEID resources
+    # with the appropriate SPIRE installation. Without this field, the controller
+    # will ignore the ClusterSPIFFEID and no workload registration will occur,
+    # causing authentication failures and preventing the gRPC server from starting.
+    #
+    # The className must match the SPIRE installation's className.
+    #
+    # Default: "dir-spire" (matches standard SPIRE installation convention).
+    # If your SPIRE installation uses a different className, override this value.
+    # If not specified, falls back to "<namespace>-spire" (e.g., "my-namespace-spire").
+    #
+    # IMPORTANT: Ensure this matches your SPIRE Controller Manager's className.
+    # For standard installations, SPIRE is deployed in the "spire" namespace with
+    # className "dir-spire". Verify with:
+    #   kubectl get deployment -n spire spire-server -o yaml | grep className
+    #
+    # See: https://github.com/spiffe/spire-controller-manager/blob/main/docs/clusterspiffeid-crd.md
+    className: "dir-spire"
+
+    federation: []
+      # # Config: https://github.com/spiffe/spire-controller-manager/blob/main/docs/clusterfederatedtrustdomain-crd.md
+      # - trustDomain: dir-cluster
+      #   bundleEndpointURL: https://0.0.0.0:8081
+      #   bundleEndpointProfile:
+      #     type: https_web
+
+  # Zot registry configuration (subchart)
+  zot:
+    # Enable Zot registry (set to false for external registries like GHCR)
+    enabled: true
+    nameOverride: "agntcy-zot"
+    persistence: true
+    serviceHeadless:
+      enabled: true
+    pvc:
+      create: true
+      name: "data"
+      storage: "10Gi"
+      accessModes:
+        - "ReadWriteOnce"
+
+    # Enable default secret mounting
+    mountSecret: true
+
+    # ZOT configuration file
+    #
+    # The default below uses local filesystem storage (storage.rootDirectory) and
+    # leaves Zot's own defaults in place, including "dedupe", which Zot defaults
+    # to true.
+    #
+    # WARNING: if you replace "storage" with a remote object storage backend
+    # (storage.storageDriver, e.g. s3), you MUST also set either
+    # "dedupe": false or a remote "cacheDriver" (e.g. dynamodb). Zot refuses to
+    # start otherwise:
+    #   invalid database config, dedupe set to true with remote storage and
+    #   database, but no remote database configured
+    # Remote storage also needs S3 credentials (an IAM role, or accesskey /
+    # secretkey inside storageDriver). Only "dedupe" is gated by config
+    # validation; garbage collection and the search extension do not block
+    # startup on remote storage.
+    # See "Zot Storage Backend":
+    # https://agntcy.github.io/dir/latest/dir/dir-prod-deployment/#zot-storage-backend
+    configFiles:
+      config.json: |-
+        {
+          "distSpecVersion": "1.1.1",
+          "storage": {
+            "rootDirectory": "/var/lib/registry"
+          },
+          "http": {
+            "address": "0.0.0.0",
+            "port": "5000",
+            "auth": {
+              "htpasswd": {
+                "path": "/secret/htpasswd"
+              }
+            },
+            "accessControl": {
+              "adminPolicy": {
+                "users": ["{{ if .Values.secrets }}{{ if .Values.secrets.ociAuth }}{{ .Values.secrets.ociAuth.username | default "admin" }}{{ else }}admin{{ end }}{{ else }}admin{{ end }}"],
+                "actions": ["read", "create", "update", "delete"]
+              },
+              "repositories": {
+                "**": {
+                  "anonymousPolicy": [],
+                  "defaultPolicy": ["read"]
+                }
+              }
+            }
+          },
+          "log": {
+            "level": "debug"
+          },
+          "extensions": {
+            "search": {
+              "enable": true
+            },
+            "trust": {
+              "enable": true,
+              "cosign": true,
+              "notation": false
+            }
+          }
+        }
+
+    # htpasswd credentials for ZOT authentication
+    secretFiles:
+      htpasswd: ""
+
+  # OASF server configuration (subchart) - OPTIONAL
+  # OASF is NOT installed by default. Set enabled: true to deploy an OASF schema server instance.
+  # When enabled, deploys an OASF schema server instance alongside the directory server.
+  # OASF server subchart configuration
+  oasf:
+    enabled: false
+    localDeploy: true # Creates IngressClass resource for ingress controller
+
+    image:
+      repository: ghcr.io/agntcy/oasf-server
+      versions:
+        - server: v0.7.2
+          schema: 0.7.0
+        - server: v0.8.1
+          schema: 0.8.0
+        - server: v1.0.0
+          schema: 1.0.0
+          default: true
+      pullPolicy: IfNotPresent
+
+    service:
+      type: ClusterIP
+      port: 8080
+
+    config:
+      server_port: 8080
+
+    env: {}
+    volumes: []
+    volumeMounts: []
+
+    ingress:
+      enabled: true
+      className: "nginx"
+      annotations:
+        nginx.ingress.kubernetes.io/ssl-redirect: "false"
+      hosts:
+        - host: localhost
+        - host: dir-ingress-controller.dir-server.svc.cluster.local
+      tls: []
+      service:
+        type: ClusterIP
+
+    resources: {}
+
+  # Secrets configuration
+  # Choose ONE of two methods:
+  # 1. Helm-managed secrets (secrets.*) - credentials in values.yaml
+  # 2. ExternalSecrets (externalSecrets.*) - credentials synced from Vault
+  #
+  # Method 1: Helm-managed secrets (default)
+  # Sensitive credentials are stored in Kubernetes secrets and injected as environment variables
+  secrets:
+    # Private key for peer-to-peer routing identity
+    # If not provided, the secret will not include this key
+    privKey: ""
+
+    # Sync authentication credentials
+    # Used for authenticating sync operations between nodes
+    # Username defaults to "sync" if empty, password is randomly generated if empty
+    syncAuth:
+      username: ""
+      password: ""
+
+    # OCI registry authentication
+    # Used for authenticating to the OCI-backed storage backend
+    # Username defaults to "admin" if empty, password is randomly generated if empty
+    ociAuth:
+      username: ""
+      password: ""
+
+    # PostgreSQL authentication
+    # These credentials are used for database connections.
+    # When postgresql subchart is enabled, these values override postgresql.auth.* for the connection secret.
+    # Username defaults to "dir", password is randomly generated if empty.
+    postgresAuth:
+      username: ""
+      password: ""
+
+  # Method 2: ExternalSecrets configuration
+  # Syncs credentials from HashiCorp Vault (or other secret providers) using External Secrets Operator
+  # When enabled, the Helm-managed secret (above) is NOT created
+  externalSecrets:
+    # Enable ExternalSecrets integration (default: false)
+    # When true, credentials are synced from Vault instead of using values.yaml
+    enabled: false
+
+    # Vault path where credentials are stored (all credentials in one path)
+    # Example: "dir_staging/dev/credentials"
+    vaultPath: ""
+
+    # ClusterSecretStore or SecretStore name to use
+    # This must be pre-configured in your cluster (managed by platform team)
+    secretStore: "vault-backend"
+
+    # Secret store kind (default: ClusterSecretStore)
+    # Options: ClusterSecretStore (cluster-wide) or SecretStore (namespace-scoped)
+    secretStoreKind: "ClusterSecretStore"
+
+    # Refresh interval - how often ESO syncs from Vault (default: 1h)
+    refreshInterval: "1h"
+
+    # Node identity configuration
+    nodeIdentity:
+      enabled: true
+      # Property name in Vault secret (default: "node.privkey")
+      property: "node.privkey"
+
+    # OCI registry authentication
+    ociAuth:
+      enabled: true
+      # Property names in Vault secret (defaults shown)
+      usernameProperty: "oci-username"
+      passwordProperty: "oci-password"
+
+    # Sync authentication (shared with remote nodes)
+    syncAuth:
+      enabled: true
+      # Property names in Vault secret (defaults shown)
+      usernameProperty: "sync-username"
+      passwordProperty: "sync-password"
+
+    # PostgreSQL authentication (only used when database.type: "postgres")
+    postgresAuth:
+      enabled: true 
+      # Property names in Vault secret (defaults shown)
+      usernameProperty: "postgres-username"
+      passwordProperty: "postgres-password"
+
+    # Azure OpenAI API key (consumed by the reconciler scan task's LLM-backed scanners)
+    # When enabled, the key is synced from Vault into the chart secret under the
+    # "azure-openai-api-key" key and referenced by the reconciler deployment
+    # (see reconciler.azureOpenAI below).
+    azureOpenAI:
+      enabled: false
+      # Property name in the Vault secret holding the API key
+      apiKeyProperty: "azure-openai-api-key"
+
+  # PostgreSQL subchart configuration
+  # Deploys a local PostgreSQL instance via Bitnami subchart for development/testing.
+  # Set enabled: false when using an external PostgreSQL instance.
+  #
+  # Database connection credentials:
+  # - secrets.postgresAuth.* overrides these values for the connection secret
+  # - If secrets.postgresAuth is not set, these values are used directly
+  #
+  # Disabled: agntcy uses the cluster Agentic PostgreSQL (PerconaPGCluster)
+  postgresql:
+    enabled: false
+    image:
+      registry: docker.io
+      repository: bitnami/postgresql
+      tag: latest
+    auth:
+      username: "agntcy"
+      password: ""
+      database: "agntcy"
+
+  # Existing secret for PostgreSQL credentials (from Percona operator: uno-pg-db-pguser-agntcy)
+  existingPostgresSecret:
+    name: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-" }}-pguser-agntcy'
+    userKey: "user"
+    passwordKey: "password"
+
+  # Deployment strategy for pod updates
+  # Use "Recreate" when routing PVCs are enabled to avoid
+  # BadgerDB lock conflicts during updates
+  #
+  # Default: Recreate (prevents lock conflicts during updates)
+  # - Brief downtime during updates (10-15 seconds)
+  # - Required when using routing PVCs to avoid CrashLoopBackOff
+  #
+  # Alternative: RollingUpdate (only for stateless deployments without routing PVC)
+  # - Zero-downtime updates
+  # - NOT compatible with routing PVCs (will cause lock conflicts)
+  strategy:
+    type: Recreate
+
+  # Reconciler configuration
+  # The reconciler handles async operations including:
+  # - regsync: syncs records from remote registries
+  # - indexer: indexes synced records into the database for search
+  # Shares the same database as the apiserver.
+  reconciler:
+    image:
+      repository: ghcr.io/agntcy/dir-reconciler
+      tag: latest
+      pullPolicy: IfNotPresent
+
+    # Azure OpenAI credentials for the scan task's LLM-backed scanners.
+    # Injected as plain process env vars (AZURE_OPENAI_*) into the reconciler
+    # container; the scanner subprocesses (mcp-scanner / skill-scanner) read them
+    # directly. Orthogonal to the RECONCILER_* config below.
+    azureOpenAI:
+      enabled: false
+      baseURL: ""       # e.g. "https://<resource>.openai.azure.com/"
+      deployment: ""    # e.g. "gpt-4o"
+      apiVersion: ""    # e.g. "2024-08-01-preview"
+      apiKey:
+        secretName: ""                     # empty => chart fullname secret
+        secretKey: "azure-openai-api-key"  # key within that secret
+
+    # Reconciler configuration - all settings go here
+    # This entire section is rendered directly to reconciler.config.yml
+    config:
+      # Database configuration (PostgreSQL)
+      database:
+        type: "postgres"
+        postgres:
+          # PostgreSQL host address pointing to Agentic PostgreSQL
+          host: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-" }}-primary'
+          port: 5432
+          database: "agntcy"
+          ssl_mode: "require"
+
+      # Local registry configuration (for syncing)
+      local_registry:
+        # Registry address to connect to
+        registry_address: ""
+        
+        # All data will be stored under this repo.
+        # Objects are pushed as tags, manifests, and blobs.
+        repository_name: ""
+
+        # Auth credentials to use for syncing from the local registry.
+        auth_config:
+          insecure: true
+
+      # OASF schema URL for validation
+      schema_url: "https://schema.oasf.outshift.com"
+
+      # Regsync task configuration
+      regsync:
+        enabled: true
+        interval: "1h"
+        timeout: "10m"
+
+      # Indexer task configuration
+      indexer:
+        enabled: true
+        interval: "1h"
+
+      # Name task configuration
+      name:
+        enabled: true
+        interval: "1h"
+
+      # Signature task configuration
+      signature:
+        enabled: true
+        interval: "1h"
+
+      # Scan task configuration
+      scan:
+        enabled: true
+        interval: "1h"
+        mcp_cli_path: "mcp-scanner"
+        skill_cli_path: "skill-scanner"
+        # The MCP scan connects to the live endpoints a record declares. Set
+        # this to turn that phase off entirely.
+        disable_endpoint_scan: false
+        # Endpoints on loopback, link-local, private, and other reserved
+        # ranges are refused by default, since endpoint URLs come from
+        # published records. In-cluster MCP servers need this on, which
+        # includes the pod CIDR on clusters that use 100.64.0.0/10.
+        allow_private_endpoints: false
+        # Permit plain http endpoints, independently of the range policy.
+        allow_insecure_transport: false
+        # Bounds endpoints dialed per record. Raise only for aggregator
+        # records that legitimately bundle several MCP servers.
+        max_endpoints_per_record: 8
+
+      # Apiserver gRPC address — required by the metrics task to query provider counts.
+      # Leave empty to auto-resolve to the in-cluster apiserver Service.
+      server_address: ""
+
+      # Metrics task configuration
+      metrics:
+        enabled: true
+        interval: "1h"

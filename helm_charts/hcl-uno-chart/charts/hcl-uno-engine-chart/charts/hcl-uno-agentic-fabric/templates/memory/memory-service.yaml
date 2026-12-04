@@ -1,0 +1,17 @@
+{{- if .Values.memory.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-{{ .Values.memory.name }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+spec:
+  ports:
+    - port: {{ .Values.memory.port }}
+      targetPort: {{ include "agenticFabric.portName" . }}
+      protocol: TCP
+      name: {{ include "agenticFabric.portName" . }}
+  selector:
+    {{- include "agenticFabric.selectorLabels" . | nindent 4 }}
+    app: {{ .Values.memory.name }}
+{{- end }}

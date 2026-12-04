@@ -1,0 +1,2 @@
+{{- /* Renders nothing; guards builder <-> bundled-Langfuse auto-wiring (see helper docstring). */ -}}
+{{- include "uno.agenticFabricLangfuse.validate" . -}}

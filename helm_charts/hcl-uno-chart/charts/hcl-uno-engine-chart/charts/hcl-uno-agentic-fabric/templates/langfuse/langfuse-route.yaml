@@ -1,0 +1,31 @@
+{{- if include "agenticFabric.route.on" (list . "langfuse") }}
+{{- $r := .Values.routes.langfuse -}}
+{{- $url := include "agenticFabric.langfuse.routeURL" . -}}
+######################################################################
+# Licensed Materials Property of HCL*
+# (c) Copyright HCL Technologies Ltd. 2026. All rights reserved.
+#
+# * Trademark of HCL Technologies Limited
+######################################################################
+{{/* Opt-in OpenShift Route to the bundled Langfuse web UI. edge: langfuse-web serves plain HTTP. Host from nextauth.url. */}}
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-langfuse
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: langfuse
+  {{- include "agenticFabric.route.annotations" (list . $r) | nindent 2 }}
+spec:
+  host: {{ (urlParse $url).host | quote }}
+  to:
+    kind: Service
+    name: {{ include "agenticFabric.langfuse.webServiceName" . }}
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: None
+  wildcardPolicy: None
+{{- end }}

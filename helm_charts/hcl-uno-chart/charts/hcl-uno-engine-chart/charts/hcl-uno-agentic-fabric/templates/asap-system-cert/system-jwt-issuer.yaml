@@ -1,0 +1,36 @@
+######################################################################
+# Licensed Materials Property of HCL*
+# (c) Copyright HCL Technologies Ltd. 2019, 2024. All rights reserved.
+#
+# * Trademark of HCL Technologies Limited
+######################################################################
+{{/*
+Self-signed Issuer for the Fabric system-token (iss=asap-system) JWT keypair.
+Renders nothing when systemJwt is disabled, a pre-provisioned Secret is used
+(useCustomizedCert), or an operator-supplied Issuer is referenced
+(systemJwt.issuerName) -- in all three cases the Certificate template
+(system-jwt-cert.yaml) either doesn't render either, or points at the
+external Issuer instead of this one.
+*/}}
+{{- if and .Values.systemJwt.enabled (not .Values.systemJwt.useCustomizedCert) (not .Values.systemJwt.issuerName) }}
+kind: Issuer
+{{- if .Capabilities.APIVersions.Has "cert-manager.io/v1" }}
+apiVersion: cert-manager.io/v1
+{{- else if .Capabilities.APIVersions.Has "certmanager.k8s.io/v1" }}
+apiVersion: certmanager.k8s.io/v1
+{{- else if .Capabilities.APIVersions.Has "cert-manager.io/v1alpha2" }}
+apiVersion: cert-manager.io/v1alpha2
+{{- else if .Capabilities.APIVersions.Has "certmanager.k8s.io/v1alpha1" }}
+apiVersion: certmanager.k8s.io/v1alpha1
+{{- end }}
+metadata:
+  name: {{ include "agenticFabric.systemJwt.issuer.name" . }}
+  labels:
+{{ include "agenticFabric.labels" . | nindent 4 }}
+spec:
+  # Self-signed: this token is never presented over TLS to a third party, it
+  # is only an RS256 JWT signing keypair whose public half is distributed
+  # in-cluster via the Secret this Certificate creates. No chain of trust
+  # needed, so a CA Issuer would be pure overhead (see plan's Design section).
+  selfSigned: {}
+{{- end }}

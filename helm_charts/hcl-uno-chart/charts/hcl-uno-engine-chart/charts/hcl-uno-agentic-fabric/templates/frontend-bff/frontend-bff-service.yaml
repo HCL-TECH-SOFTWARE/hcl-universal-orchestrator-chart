@@ -1,0 +1,18 @@
+{{- if .Values.frontendBFF.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-{{ .Values.frontendBFF.name }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: {{ .Values.frontendBFF.name }}
+spec:
+  ports:
+    - port: {{ .Values.frontendBFF.port }}
+      targetPort: {{ include "agenticFabric.portName" . }}
+      protocol: TCP
+      name: {{ include "agenticFabric.portName" . }}
+  selector:
+    {{- include "agenticFabric.selectorLabels" . | nindent 4 }}
+    app: {{ .Values.frontendBFF.name }}
+{{- end }}

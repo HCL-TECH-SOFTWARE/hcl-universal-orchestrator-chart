@@ -1,0 +1,276 @@
+# Copyright AGNTCY Contributors (https://github.com/agntcy)
+# SPDX-License-Identifier: Apache-2.0
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "chart.fullname" . }}
+  labels:
+    {{- include "chart.labels" . | nindent 4 }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.autoscaling.replicaCount }}
+  {{- end }}
+  revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
+  {{- if .Values.strategy }}
+  strategy:
+    {{- toYaml .Values.strategy | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "chart.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        # Roll pods when server/reconciler ConfigMap data changes (subPath mounts are not updated in-place).
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "chart.selectorLabels" . | nindent 8 }}
+    spec:
+      {{- with .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "chart.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ .Chart.Name }}
+          env:
+            - name: DIRECTORY_LOGGER_LOG_LEVEL
+              value: {{ .Values.log_level }}
+            - name: DIRECTORY_LOGGER_LOG_FORMAT
+              value: {{ .Values.log_format }}
+            - name: DIRECTORY_SERVER_LOGGING_VERBOSE
+              value: "{{ .Values.grpc_logging_verbose }}"
+            {{- if or .Values.secrets.syncAuth.username .Values.secrets.syncAuth.password (and .Values.externalSecrets.enabled .Values.externalSecrets.syncAuth.enabled) }}
+            - name: DIRECTORY_SERVER_SYNC_AUTH_CONFIG_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "chart.fullname" . }}
+                  key: sync-username
+            - name: DIRECTORY_SERVER_SYNC_AUTH_CONFIG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "chart.fullname" . }}
+                  key: sync-password
+            {{- end }}
+            {{- if or .Values.secrets.ociAuth.username .Values.secrets.ociAuth.password (and .Values.externalSecrets.enabled .Values.externalSecrets.ociAuth.enabled) }}
+            - name: DIRECTORY_SERVER_STORE_OCI_AUTH_CONFIG_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "chart.fullname" . }}
+                  key: oci-username
+            - name: DIRECTORY_SERVER_STORE_OCI_AUTH_CONFIG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "chart.fullname" . }}
+                  key: oci-password
+            {{- end }}
+            {{- /* PostgreSQL database credentials */ -}}
+            {{- if .Values.existingPostgresSecret }}
+            - name: DIRECTORY_SERVER_DATABASE_POSTGRES_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ tpl .Values.existingPostgresSecret.name . }}
+                  key: {{ .Values.existingPostgresSecret.userKey | default "user" }}
+            - name: DIRECTORY_SERVER_DATABASE_POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ tpl .Values.existingPostgresSecret.name . }}
+                  key: {{ .Values.existingPostgresSecret.passwordKey | default "password" }}
+            {{- else if include "chart.postgres.credentialsConfigured" . }}
+            - name: DIRECTORY_SERVER_DATABASE_POSTGRES_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "chart.fullname" . }}
+                  key: postgres-username
+            - name: DIRECTORY_SERVER_DATABASE_POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "chart.fullname" . }}
+                  key: postgres-password
+            {{- end }}
+            {{- if eq .Values.spire.enabled true }}
+            - name: DIRECTORY_SERVER_AUTHZ_ENABLED
+              value: "true"
+            - name: DIRECTORY_SERVER_AUTHZ_SOCKET_PATH
+              value: {{ .Values.config.authn.socket_path | default "unix:///run/spire/agent-sockets/api.sock" | quote }}
+            - name: DIRECTORY_SERVER_AUTHZ_TRUST_DOMAIN
+              value: {{ .Values.spire.trustDomain }}
+            {{- end }}
+            {{- if and .Values.config.oasf_api_validation .Values.config.oasf_api_validation.schema_url }}
+            - name: DIRECTORY_SERVER_OASF_API_VALIDATION_SCHEMA_URL
+              value: {{ .Values.config.oasf_api_validation.schema_url | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- if and .Values.config.authz.enabled (ne .Values.config.authz.enforcer_policy_file_path "") }}
+            - name: DIRECTORY_SERVER_AUTHZ_ENFORCER_POLICY_FILE_PATH
+              value: {{ .Values.config.authz.enforcer_policy_file_path | quote }}
+            {{- end }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - name: grpc
+              containerPort: {{ .Values.config.listen_address | default "0.0.0.0:8888" | splitList ":" | last | int }}
+              protocol: TCP
+            - name: routing
+              {{- if .Values.config.routing.listen_address }}
+              containerPort: {{ (split "/" .Values.config.routing.listen_address)._4 }}
+              {{- else }}
+              containerPort: 8999
+              {{- end }}
+              protocol: TCP
+            {{- if .Values.metrics.enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+              protocol: TCP
+            {{- end }}
+            {{- if .Values.httpGateway.enabled }}
+            - name: http-gateway
+              containerPort: {{ .Values.httpGateway.port }}
+              protocol: TCP
+            {{- end }}
+          {{- if or (eq .Values.config.authn.enabled true) (eq .Values.spire.enabled true) }}
+          livenessProbe:
+            tcpSocket:
+              port: {{ .Values.config.listen_address | default "0.0.0.0:8888" | splitList ":" | last | int }}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            tcpSocket:
+              port: {{ .Values.config.listen_address | default "0.0.0.0:8888" | splitList ":" | last | int }}
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            successThreshold: 1
+            failureThreshold: 6
+          {{- else }}
+          livenessProbe:
+            grpc:
+              port: {{ .Values.config.listen_address | default "0.0.0.0:8888" | splitList ":" | last | int }}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            grpc:
+              port: {{ .Values.config.listen_address | default "0.0.0.0:8888" | splitList ":" | last | int }}
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            timeoutSeconds: 3
+            successThreshold: 1
+            failureThreshold: 6
+          {{- end }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: config-volume
+              mountPath: /etc/agntcy/dir/server.config.yml
+              subPath: server.config.yml
+            {{- if or .Values.secrets.privKey (and .Values.externalSecrets.enabled .Values.externalSecrets.nodeIdentity.enabled) }}
+            - name: secret-volume
+              mountPath: {{ .Values.config.routing.key_path }}
+              subPath: node.privkey
+              readOnly: true
+            {{- end }}
+            {{- if .Values.coverageVolume }}
+            - name: coverage-volume
+              mountPath: /tmp/coverage
+            {{- end }}
+            {{- if eq .Values.spire.enabled true }}
+            - name: spire-agent-socket
+              mountPath: /run/spire/agent-sockets
+              readOnly: true
+            {{- end }}
+            {{- if .Values.securityContext.readOnlyRootFilesystem }}
+            - name: home-dir
+              mountPath: /home/nonroot
+            {{- end }}
+            {{- if .Values.pvc.create }}
+            - name: routing-data
+              mountPath: {{ .Values.config.routing.datastore_dir }}
+            {{- end }}
+            {{- if .Values.securityContext.readOnlyRootFilesystem }}
+            - name: tmp-data
+              mountPath: /tmp
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+
+            {{- if and .Values.config.authz.enabled (ne .Values.config.authz.enforcer_policy_file_path "") (ne .Values.authz_policies_csv "") }}
+            - name: config-volume
+              mountPath: {{ .Values.config.authz.enforcer_policy_file_path | quote }}
+              subPath: authz_policies.csv
+            {{- end }}
+      volumes:
+        - name: config-volume
+          configMap:
+            name: {{ include "chart.fullname" . }}
+        {{- if .Values.coverageVolume }}
+        - name: coverage-volume
+          emptyDir: {}
+        {{- end }}
+        {{- if .Values.securityContext.readOnlyRootFilesystem }}
+        - name: tmp-data
+          emptyDir: {}
+        {{- end }}
+        {{- if eq .Values.spire.enabled true }}
+        - name: spire-agent-socket
+          {{- if .Values.spire.useCSIDriver }}
+          # SPIFFE CSI driver for proper workload attestation
+          # Ensures synchronous workload registration before pod starts
+          csi:
+            driver: "csi.spiffe.io"
+            readOnly: true
+          {{- else }}
+          # Legacy hostPath mount (for debugging/non-production use only)
+          # May cause authentication issues during pod startup
+          hostPath:
+            path: /run/spire/agent-sockets
+            type: Directory
+          {{- end }}
+        {{- end }}
+        {{- if .Values.securityContext.readOnlyRootFilesystem }}
+        # Writable home directory for config files when root filesystem is read-only
+        - name: home-dir
+          emptyDir: {}
+        {{- end }}
+        {{- if or .Values.secrets.privKey (and .Values.externalSecrets.enabled .Values.externalSecrets.nodeIdentity.enabled) }}
+        - name: secret-volume
+          secret:
+            secretName: {{ include "chart.fullname" . }}
+            items:
+              - key: node.privkey
+                path: node.privkey
+        {{- end }}
+        {{- if .Values.pvc.create }}
+        - name: routing-data
+          persistentVolumeClaim:
+            claimName: {{ include "chart.fullname" . }}-pvc
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

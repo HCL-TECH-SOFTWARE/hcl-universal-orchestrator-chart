@@ -1,0 +1,13 @@
+{{- if not .Values.proxyConfigMapName }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "litellm.fullname" . }}-config
+data:
+  config.yaml: |
+{{- if .Values.customConfig }}
+{{ .Values.customConfig | indent 4 }}
+{{- else if .Values.proxy_config }}
+{{ .Values.proxy_config | toYaml | indent 4 }}
+{{- end }}
+{{- end }}

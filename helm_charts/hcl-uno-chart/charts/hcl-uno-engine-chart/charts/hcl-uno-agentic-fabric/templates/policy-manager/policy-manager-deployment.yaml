@@ -1,0 +1,89 @@
+{{- if .Values.policyManager.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-{{ .Values.policyManager.name }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: {{ .Values.policyManager.name }}
+{{- with .Values.certificates.deploymentAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+{{- end }}
+spec:
+  replicas: {{ .Values.policyManager.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "agenticFabric.selectorLabels" . | nindent 6 }}
+      app: {{ .Values.policyManager.name }}
+  template:
+    metadata:
+      labels:
+        {{- include "agenticFabric.labels" . | nindent 8 }}
+        app: {{ .Values.policyManager.name }}
+    spec:
+      {{- include "agenticFabric.podSettings" . | nindent 6 }}
+      {{- include "agenticFabric.pull.secret" . | nindent 6 }}
+      {{- include "agenticFabric.initPostgres" (list . "policyManager") | nindent 6 }}
+      volumes:
+{{- include "agenticFabric.authorization.volumes" (dict "ctx" . "signsSystemJwt" false) | nindent 8 }}
+{{- include "agenticFabric.tls.volumes" . | nindent 8 }}
+      containers:
+        - name: {{ .Values.policyManager.name }}
+          {{- include "agenticFabric.containerSecurityContext" . | nindent 10 }}
+          {{- include "agenticFabric.image" (list . .Values.policyManager) | nindent 10 }}
+          {{- include "agenticFabric.imagePullPolicy" (list . .Values.policyManager) | nindent 10 }}
+          command:
+            - /bin/bash
+            - -c
+            - |
+              export ENCODED_PASSWORD=$(/app/.venv/bin/python -c "import urllib.parse, os; print(urllib.parse.quote(os.environ['POSTGRES_PASSWORD'], safe=''))")
+              export POSTGRES_SYNC_URL="postgresql+psycopg2://${POSTGRES_USER}:${ENCODED_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
+              export POSTGRES_ASYNC_URL="postgresql+asyncpg://${POSTGRES_USER}:${ENCODED_PASSWORD}@${POSTGRES_HOST}:${POSTGRES_PORT}/${POSTGRES_DB}"
+              /app/.venv/bin/python -c '
+              path = "/app/.venv/lib/python3.12/site-packages/policy_manager/migrations/env.py"
+              with open(path) as f:
+                  c = f.read()
+              target = "config.set_main_option(\"sqlalchemy.url\", settings.database_url)"
+              replacement = "config.set_main_option(\"sqlalchemy.url\", settings.database_url.replace(\"%\", \"%%\"))"
+              if target in c:
+                  with open(path, "w") as f:
+                      f.write(c.replace(target, replacement))
+              '
+              exec /app/opa/docker/migrate-and-serve.sh
+          ports:
+            - containerPort: {{ include "agenticFabric.containerPort" (list . 8000) }}
+              name: {{ include "agenticFabric.portName" . }}
+{{- include "agenticFabric.probes" (dict "ctx" . "path" "/api/v1/health") | nindent 10 }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "agenticFabric.fullname" . }}-common-configmap
+          env:
+{{- include "agenticFabric.authorization.env" (dict "ctx" . "signsSystemJwt" false) | nindent 12 }}
+{{- include "agenticFabric.tls.listenerEnv" (dict "ctx" . "prefix" "POLICY_MANAGER_" "httpPort" 8000) | nindent 12 }}
+{{- include "agenticFabric.tls.trustEnv" . | nindent 12 }}
+{{- include "agenticFabric.postgresEnvConfigWithFallback" (list . "policyManager") | nindent 12 }}
+            - name: POLICY_MANAGER_ENABLE_AUTHENTICATION
+              value: {{ .Values.config.policyManager.enableAuthentication | default "false" | quote }}
+            # Realm issuer; only used when POLICY_MANAGER_ENABLE_AUTHENTICATION is true.
+            - name: POLICY_MANAGER_OIDC_SERVER_URL
+              value: {{ include "agenticFabric.oidc.issuerUrl" . | quote }}
+            - name: POLICY_MANAGER_DB_AUTO_CREATE_SCHEMA
+              value: "true"
+            - name: POLICY_MANAGER_OCI_REGISTRY_HOSTNAME
+              value: {{ printf "%s:%s" (tpl .Values.config.ociRegistry.host .) (toString .Values.config.ociRegistry.port) }}
+            - name: POLICY_MANAGER_OCI_REPOSITORY_PREFIX
+              value: "{{ .Values.config.ociRegistry.policyManagerRepository }}"
+{{- include "agenticFabric.ociRegistry.policyManagerEnv" . | nindent 12 }}
+            - name: POLICY_MANAGER_RUNTIME_DISCOVERY_URL
+              value: {{ printf "%s/runner-prod/discovery" (include "agenticFabric.buildURLFromConfig" (list . "runner")) | quote }}
+            - name: POSTGRES_SYNC_URL
+              value: "postgresql+psycopg2://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)"
+            - name: POSTGRES_ASYNC_URL
+              value: "postgresql+asyncpg://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)"
+          volumeMounts:
+{{- include "agenticFabric.tls.volumeMounts" . | nindent 12 }}
+{{- include "agenticFabric.authorization.volumeMounts" (dict "ctx" . "signsSystemJwt" false) | nindent 12 }}
+          resources:
+            {{- toYaml .Values.policyManager.resources | nindent 12 }}
+{{- end }}

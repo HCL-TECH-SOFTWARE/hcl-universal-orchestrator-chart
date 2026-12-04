@@ -16,13 +16,13 @@ global:
   # configPlugins is the ConfigMap containing list of plugin to be installed.
   configPlugins: 
   # pluginImageRepository is the name of the repository that contains the image with tags for Automation Hub integrations.
-  pluginImageRepository: hclcr.io/uno
+  pluginImageRepository: wa-registry.prod.hclpnp.com/wa-dev
   # pluginImageName is the name of the image with tags for Automation Hub integrations.
-  pluginImageName: hcl-uno-automation-plugins:2.1.6.0
+  pluginImageName: hcl-workload-automation-plugins:10.2.8.00.amd64
   # extraImages is the list of images with tags containing OCLI and agent for download from engine.
   extraImages:
-    - registry: hclcr.io/uno
-      name: hcl-uno-external-pod:2.1.6.0
+    - registry: wa-registry.prod.hclpnp.com/maestro-dev
+      name: hcl-uno-external-pod:2.1.8.0
   customLabels:
     - name: "environment"
       value: "prod"
@@ -32,8 +32,8 @@ global:
   #- name: "MY_ENVKEY"
   #  value: "MY_EN_VALUE"
   #enableTestPrereq: true
-  enableUnoAIPilot: false
   enableAgenticAIBuilder: false
+  enableAgenticFabric: false
   # Will enable the multi-tenant support only in the UNO instance and in the Agentic AI Builder. Supported values are true and false.
   enableMultitenant: false
   postgres:
@@ -142,10 +142,16 @@ kafka:
   oauthTokenEndpointUrl:
   # topicReplicas is the number of replicas for the topic.
   topicReplicas: 1
+  # maxRequestSize specifies the maximum size of a request to Kafka in bytes.
+  maxRequestSize: 1048500
+
 config:
   aiChat:
     # Specifies the connection timeout for the connection to the AI Chat service. The value is in seconds. The default value is 300 seconds.
     timeout: 300
+  webhooks:
+    # maxSizeBytes specifies the maximum size of a webhook request body in bytes.
+    maxSizeBytes: 700000
   serviceAccount:
     # use the serviceAccount.annotations to add annotations to serviceAccount.
     annotations:
@@ -331,11 +337,11 @@ config:
 
   registry:
     # name is the name of your registry.
-    name:  hclcr.io/uno
+    name:  wa-registry.prod.hclpnp.com/maestro-dev
     # pullPolicy defines when data is pulled from your event streaming platform. Supported values are Always, Never, IfNotPresent.
     pullPolicy: Always
     # tag is the tag of the image. The default value is latest.
-    tag: 2.1.6.0
+    tag: 2.1.8.0
   orchestrator:
     # Specifies for how long the Task Run History is retained (in ISO 8601 format, e.g., P400D).
     jobRunHistoryRetentionDuration: P400DT0H
@@ -384,8 +390,8 @@ config:
     sessionTimeoutMinutes: 30
 
   genai:
-    # Enables the AI Agent and AI Pilot generative AI features. Supported values are true and false.
-    # By enabling this feature with internal as false, you agree that AI Agent and AI Pilot prompts will be sent to HCL Software.
+    # Enables generative AI features. Supported values are true and false.
+    # By enabling this feature with internal as false, you agree that your prompts will be sent to HCL Software.
     # We can collect statistical data for analytics and licensing purposes, but we won't retain the prompt content.
     # All information will be handled according to HCL Software privacy policy.
     enabled: false
@@ -416,13 +422,8 @@ config:
     # timeout is the timeout for the GenAI service requests.
     timeout:
 
-    # Unified GenAI configuration structure for engine with internal GenAI
-    # Configuration must be provided via values override
-    
-    # Validation configuration
-    validation:
-      # For engine deployments with internal GenAI, validation can be enabled
-      failOnMissingCosts: false
+    # Metering is disabled by default for BYOL deployments. Set true for SaaS.
+    metered: false
     
     # Provider configuration (must be provided)
     providers:
@@ -476,6 +477,11 @@ config:
         estimatedInputTokens:
         estimatedOutputTokens:
 
+      assistant_agent:
+        model: gemini-3.1-flash-lite
+        estimatedInputTokens: 4000
+        estimatedOutputTokens: 200
+
   engine:
     # allowed_referer specifies the allowed referer for the engine and console in case of Invalid Referer.
     allowed_referer:
@@ -519,8 +525,12 @@ config:
     agentmanager: #https://agentmanager.example.com
 
   encryption:
-    # The password or key to encrypt data, such as passwords, agent database, and kafka messages.
-    key:
+    # Primary key used for encryption
+    primary: ""
+    # Secondary keys accepted for decryption only
+    accepted: []
+    # External Secret reference. Cannot be used with primary/accepted.
+    keySecret:
 
   plugins:
     #If the size of the plug-in that needs to be installed exceeds 10 MB, specify a value higher than the plug-in size.
@@ -631,6 +641,8 @@ authentication:
     jwtGroupClaimPath : ""
     # Is PKCE required for OIDC authentication flows. Supported values are true and false.
     pkceRequired : false
+    # redirectPath is the relative path for the OIDC authentication callback. Optional parameter, defaults to /oidc-callback
+    redirectPath:
 # bulkhead defines the policy to be used on the gateway endpoint for avoiding bulk requests and block DDOS attacks against these contexts.
 bulkhead:
   request:
@@ -640,6 +652,7 @@ bulkhead:
     waitingTaskQueue: 12
 
 routes:
+# Agentic Fabric Routes are configured separately under agenticFabric.routes (not affected by this block).
   # enabled specifies whether an Openshift route is enabled to route traffic from external sources to the applications in the cluster. Supported values are true and false.
   enabled: true
   #  specifies whether an Openshift route ssl termination . Supported values are passthrough and reencrypt.
@@ -808,11 +821,32 @@ deployment:
     maxTargetReplicas: 2
     # the database name used by tenant manager
     databaseName: "tenantmanager-db"
+  extras:
+    #minTargetReplicas: 2
+    #maxTargetReplicas: 3
 
 agenticAIBuilder:
   telemetry:
-    # To enable telemetry
-    enableTelemetry: "false"
+    # "true"/"false"; empty = auto: "true" when auto-wired to the bundled Agentic Fabric Langfuse, else "false"
+    enableTelemetry: ""
+    # Auto-wiring to the bundled Agentic Fabric Langfuse (opt-in, default false). Applies ONLY when
+    # global.enableAgenticFabric=true AND autoconfigureLangfuseWithFabric=true AND both inferenceEndpoint and
+    # telemetryBaseUrl are empty
+    # (endpoints default as a pair; any user-set endpoint turns the whole auto-wiring off). Then:
+    #   INFERENCE_ENDPOINT = http://langfuse-web:3000/api/public/otel/v1/traces
+    #   TELEMETRY_BASE_URL = http://langfuse-web:3000/api/public/otel/v1/metrics (Langfuse accepts but DISCARDS metrics)
+    #   ENABLE_TELEMETRY   = "true" (when enableTelemetry is empty)
+    #   LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY = secretKeyRef to Secret langfuse-quickinstall (keys LANGFUSE_PUBLIC_KEY /
+    #   LANGFUSE_SECRET_KEY), only when all four langfuse key fields below are empty (keys default as a pair).
+    # Langfuse OTLP is HTTP only: telemetryTraceProtocol / telemetryMetricsProtocol must be "http" (render fails otherwise).
+    # A standalone builder is wired only if the user sets BOTH global.enableAgenticFabric=true and the flag. User-set non-empty values always win.
+    # Only set the flag to true when agenticFabric.langfuse.enabled is true: the umbrella/engine charts fail the
+    # render otherwise (while no endpoints are set). Enabling it on an existing install restarts the runner pods
+    # (ConfigMap + env change) and turns telemetry on.
+    # Unconfirmed runner assumptions (verify before relying on it): the runner treats the two endpoints as full
+    # signal URLs, builds Basic auth from the two Langfuse keys, and maps protocol "http" to an HTTP OTLP exporter.
+    # true/false (bool or string accepted): enable the auto-wiring described above
+    autoconfigureLangfuseWithFabric: false
     # The endpoint for traces 
     inferenceEndpoint : ""
     # The base URL for metrics
@@ -842,13 +876,13 @@ agenticAIBuilder:
     # Optional Langfuse credentials for OTLP trace export. Prefer the SecretName/SecretKey form for production.
     # Langfuse Public Key (used for trace export)
     langfusePublicKey: ""
-    # Optional Secret reference for Langfuse Public Key (used if langfusePublicKey is not set)
+    # Optional Secret reference for Langfuse Public Key (takes precedence over the literal key)
     langfusePublicKeySecretName: ""
     # Optional Secret key for Langfuse Public Key (default: "public-key")
     langfusePublicKeySecretKey: "public-key"
     # Langfuse Secret Key (used for trace export)
     langfuseSecretKey: ""
-    # Optional Secret reference for Langfuse Secret Key (used if langfuseSecretKey is not set)
+    # Optional Secret reference for Langfuse Secret Key (takes precedence over the literal key)
     langfuseSecretKeySecretName: ""
     # Optional Secret key for Langfuse Secret Key (default: "secret-key")
     langfuseSecretKeySecretKey: "secret-key"
@@ -964,7 +998,6 @@ agenticAIBuilder:
         # Whether to validate the hostname in the Valkey certificate
         hostnameValidation : "true"
 
-    # By default the values are configured to work with the default pgvector deployed by UNOAIPilot.
     # If you want to use a different PostgreSQL service, you can override the values below
     # to point to your PostgreSQL service.
     postgres:
@@ -1148,9 +1181,9 @@ agenticAIBuilder:
     proxyURL: ""
   image:
     # The registry where the image is hosted
-    repository: hclcr.io/uno
+    repository: wa-registry.prod.hclpnp.com/maestro-dev
     # The tag of the images
-    tag: 2.1.6.0
+    tag: 2.1.8.0
     # The Pull Policy for the images
     imagePullPolicy: Always
     init:
@@ -1158,223 +1191,908 @@ agenticAIBuilder:
       postgres: postgres:latest
 
   additionalPullSecret : ""
-
-hclaipilot:  
-  image:
-    repository: hclcr.io/uno
-    tag: 2.1.6.0
-  
-  channels:
-    slackToken: ""
-    slackSigningSecret: ""
-    slackChannel: ""
-    googleProjectId: ""
-    botframeworkAppId: ""
-    botframeworkAppPassword: ""
-
-    ### To disable group check of the OIDC provider. ###
-    # To be enabled when the OIDC provider is not setup with the same LDAP/User provider of the channels and is not possible to add user to it manually
-    # so the email of the configured channels are manually added in the ACL
-    groupless:  "false"
-  
-  translation:
-    # Configuration for the Azure Translation API
-    azure:
-      # The Subscription Key for the Azure Translation API
-      subscriptionKey: ""
-      # The Region for the Azure Translation API
-      region: ""
-      # The Translation API Endpoint
-      endpoint: ""
-  
-    # Configuration for the Google Translation API
-    google:
-      # The Credentials json file for the Google Translation API encoded in base64
-      credentials: ""
-
-  certificates:
-    # useCustomizedCert specifies if you use custom certificates or certificates generated by cert-manager. Supported values are true and false. If you set it to false, certificates are defined by the deployment process. If you set it to true, provide the required certificates and customize the parameters listed below. 
-    useCustomizedCert: false
-    # customIssuer is the name of the issuer. This parameter applies if you set useCustomizedCert to false. If not specified, a self-signed issuer is created.
-    customIssuer:
-    # caPairSecretName is the name of the pair secret. This parameter applies if you set useCustomizedCert to false.
-    caPairSecretName: ca-key-pair
-    # certSecretName is the name of the secret. This parameter applies if you set useCustomizedCert to false.
-    certSecretName: uno-aipilot-certificate
-    # duration is the duration of the certificates before they are set to expire. This parameter applies if you set useCustomizedCert to false.
-    duration: 2160h
-    # renewBefore is the time before the certificate expires when the certificate manager service begins attempts to renew the certificate. This parameter applies if you set useCustomizedCert to false.
-    renewBefore: 360h
-    # organization is the organization label within the certificates. This parameter applies if you set useCustomizedCert to false.
-    organization: hcl
-
-  postgres:
-    postgresUser: aipilot
-    #The postgres port
-    postgresPort : "5432"
-    #The postgres database name used by the application
-    postgresDB: "rasa"
-    #The postgres service name
-    postgresService: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-"  }}-primary'
-    connectTimeout: "60"
-    # Application name to be used in the Postgres connection
-    applicationName: "agenticbuilder-app"
-    # Additional connection options
-    options: ""
-    # Client Required Authentication for Postgres connection ( scram-sha-256, md5, password, gss, sspi, ident, peer, ldap, none)
-    requiredAuthentication : "scram-sha-256"
-    #The postgres user password
-    postgresPassword: "" 
-    #postgresPasswordSecretName: '{{ .Release.Name }}-postgres-password'
-    #postgresPasswordSecretKey: "password"
-    # Only to let the init container create the database "$postgresDB" if it does not exist
-    initDatabases: true
-    postgresAdminUserSecretName: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-"  }}-pguser-postgres'
-    postgresAdminUserSecretKey: "user"
-    postgresAdminPasswordSecretName: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-"  }}-pguser-postgres'
-    postgresAdminPasswordSecretKey: "password"
-
-    ssl:
-      enabled: "true"
-      # Client Configuration for Mutual TLS
-      certSecretName: ""
-      #By default the SecretKey is "tls.crt", you can override it by specifying the
-      certSecretKey: ""
-      certKeySecretName: ""
-      #By default the SecretKey is "tls.key", you can override it by specifying the
-      certKeySecretKey: ""
-
-      certKeyPassword: ""
-      # Optional CA for Mutual TLS, If not provided the trustore CA will be used
-      certCaSecretName: ""
-      # By default the SecretKey is "ca.crt", you can override it by specifying the
-      certCaSecretKey: ""
-      # Client Configuration for One-way TLS to verify server certificate
-      caSecretName: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-"  }}-cluster-cert'
-      # By default the SecretKey is "ca.crt", you can override it by specifying the caSecretKey
-      caSecretKey: "" 
-      # SSL Mode for Postgres connection ( disable, allow, prefer, require, verify-ca, verify-full)
-      sslMode : "prefer"
-      # Whether to validate the hostname in the Postgres certificate
-      hostnameValidation : "true"
-
-  pilotCore:
-    # replicaCount is the number of replicas for the pilot core service.
-    replicaCount: 1
-    resources:
-      limits:
-        cpu: "1"
-        memory: 2867Mi
-      requests:
-        cpu: 500m
-        memory: 2355Mi
-
-  pilotNlg:
-    # replicaCount is the number of replicas for the pilot nlg service.
-    replicaCount: 1
-    resources:
-      limits:
-        cpu: "0.3"
-        memory: 500Mi
-      requests:
-        cpu: "0.1"
-        memory: 300Mi
-  
-  pilotActions:
-    # replicaCount is the number of replicas for the pilot actions service.
-    replicaCount: 1
-    resources:
-      limits:
-        cpu: "0.3"
-        memory: 300Mi
-      requests:
-        cpu: "0.1"
-        memory: 200Mi
-  
-  rag:
-    certificates:
-      # useCustomizedCert specifies if you use custom certificates or certificates generated by cert-manager. Supported values are true and false. If you set it to false, certificates are defined by the deployment process. If you set it to true, provide the required certificates and customize the parameters listed below. 
-      useCustomizedCert: false
-      # customIssuer is the name of the issuer. This parameter applies if you set useCustomizedCert to false. If not specified, a self-signed issuer is created.
-      customIssuer:
-      # caPairSecretName is the name of the pair secret. This parameter applies if you set useCustomizedCert to false.
-      caPairSecretName: ca-key-pair
-      # certSecretName is the name of the secret. This parameter applies if you set useCustomizedCert to false.
-      certSecretName: uno-aipilot-rag-certificate
-      # duration is the duration of the certificates before they are set to expire. This parameter applies if you set useCustomizedCert to false.
-      duration: 2160h
-      # renewBefore is the time before the certificate expires when the certificate manager service begins attempts to renew the certificate. This parameter applies if you set useCustomizedCert to false.
-      renewBefore: 360h
-      # organization is the organization label within the certificates. This parameter applies if you set useCustomizedCert to false.
-      organization: hcl
-
-    sharedKeySecretName: "{{ .Release.Name }}-shared-key"
-    
-    hpa:
-      minReplicas: 1  # Minimum number of replicas
-      maxReplicas: 2  # Maximum number of replicas
-
-    resources:
-      limits:
-        cpu: "0.8"  # CPU limit
-        memory: "1024Mi"  # Memory limit
-      requests:
-        cpu: "0.2"  # CPU request
-        memory: "950Mi"  # Memory request
-
-    container:
-      registry: hclcr.io/uno # Image name
-      tag: 2.1.6.0  # Image tag
-    authorization:
-      # The URL of the OpenID Connect (OIDC) server for the RAG service to authenticate the jwt token
-      oidcServerURL: "https://uno-keycloak-ssl:8843"
-    
-    postgres:
-      postgresUser: ragUser
-      #The postgres port
-      postgresPort : "5432"
-      #The postgres database name used by the application
-      postgresDB: "vector_db"
-      #The postgres service name
-      postgresService: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-"  }}-primary'
-      connectTimeout: "60"
-      # Application name to be used in the Postgres connection
-      applicationName: "rag-app"
-      # Additional connection options
-      options: ""
-      # Client Required Authentication for Postgres connection ( scram-sha-256, md5, password, gss, sspi, ident, peer, ldap, none)
-      requiredAuthentication : "scram-sha-256"
-      #The postgres user password
-      postgresPassword: "" 
-      #postgresPasswordSecretName: '{{ .Release.Name }}-postgres-password'
-      #postgresPasswordSecretKey: "password"
-      # Only to let the init container create the database "$postgresDB" if it does not exist
-      initDatabases: true
-      postgresAdminUserSecretName: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-"  }}-pguser-postgres'
-      postgresAdminUserSecretKey: "user"
-      postgresAdminPasswordSecretName: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-"  }}-pguser-postgres'
-      postgresAdminPasswordSecretKey: "password"
-      
-      ssl:
+  agenticFabric:
+      # Must equal `agenticFabric.config.aiGateway` (<schema>://<host>:<port>). If you change
+      # `agenticFabric.config.aiGateway` (e.g. to use your own LiteLLM), change this value too.
+      # With agenticFabric.certificates.enabled=false switch railsUrl/baseUrl to http:// (ports stay 8443).
+      gatewayUrl: 'http://{{ include "uno.fullname" . }}-agenticfabric-ai-gateway:4000'
+      gatewaySslVerify: "false"
+      gatewayJwtToken: ""
+      railsUrl: 'https://{{ include "uno.fullname" . }}-agenticfabric-guardrails:8443/v1'
+      agntcy:
         enabled: "true"
-        # Client Configuration for Mutual TLS
-        certSecretName: ""
-        #By default the SecretKey is "tls.crt", you can override it by specifying the
-        certSecretKey: ""
-        certKeySecretName: ""
-        #By default the SecretKey is "tls.key", you can override it by specifying the
-        certKeySecretKey: ""
-        
-        certKeyPassword: ""
-        # Optional CA for Mutual TLS, If not provided the trustore CA will be used
-        certCaSecretName: ""
-        # By default the SecretKey is "ca.crt", you can override it by specifying the
-        certCaSecretKey: ""
-        # Client Configuration for One-way TLS to verify server certificate
-        caSecretName: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-"  }}-cluster-cert'
-        # By default the SecretKey is "ca.crt", you can override it by specifying the caSecretKey
-        caSecretKey: "" 
-        # SSL Mode for Postgres connection ( disable, allow, prefer, require, verify-ca, verify-full)
-        sslMode : "prefer"
-        # Whether to validate the hostname in the Postgres certificate
-        hostnameValidation : "true"
+        dirUrl: '{{ include "uno.fullname" . }}-agntcy-apiserver:8888'
+        executorToken: ""
+      # NOTICE: AGNTCY Identity Service is currently in ALPHA release.
+      agntcyIdentity:
+        enabled: "false"
+        serverAddress: 'http://{{ include "uno.fullname" . }}-agntcy-identity-backend:4000'
+      memory:
+        enabled: "true"
+        baseUrl: 'https://{{ include "uno.fullname" . }}-agenticfabric-memory:8443'
+        sslVerify: "false"
+        profilesPath: "/profiles/allowed"
+        apiKey: ""
+        recallLimit: "5"
+      # This value must be the same ingress host as used for the console service
+      # It must be equal to the value of <deployment.console.ingressPrefix> + <ingress.baseDomainName> 
+      consoleDomainName: "console.k8s.uat.uno" # Should be console.baseDomainName from uno.ingress.baseDomainName
+
+agenticFabric:
+  # Kubernetes cluster DNS suffix, used for the fully-qualified service names in the
+  # internal TLS certificate SANs (<svc>.<ns>.svc.<clusterDomain>).
+  clusterDomain: cluster.local
+
+  # The legacy `global.hclImagePullSecret` remains supported. This standard list
+  # takes precedence when set and permits multiple registries.
+  imagePullSecrets: []
+
+  # Service accounts and security contexts are intentionally opt-in so upgrades
+  # of existing fabric installations preserve their current pod specifications.
+  serviceAccount:
+    create: false
+    annotations: {}
+    name: ""
+    automountServiceAccountToken: false
+  podSecurityContext: {}
+  containerSecurityContext: {}
+  initContainerSecurityContext: {}
+  initContainerResources: {}
+
+
+  # Set existingSecret when credentials are managed by External Secrets, Vault, or
+  # another controller. It must provide every key in sensitive-config-secret.yaml.
+  # existingSecret is required when create is false.
+  sensitiveConfig:
+    create: true
+    existingSecret: ""
+
+  # Note: the services serve HTTPS (see `certificates` below). ingress-nginx is retired upstream; this chart
+  # adds `nginx.ingress.kubernetes.io/backend-protocol: "HTTPS"` only when ingressClassName is
+  # "nginx" and certificates.enabled is true. Other controllers need their own backend-TLS setting (for
+  # example Gateway API BackendTLSPolicy), which this chart does not provide. The nginx
+  # ingress->pod hop is encrypted but not verified (proxy-ssl-verify is off by default).
+  ingress:
+    enabled: true
+    annotations: {}
+    ingressClassName: "nginx"
+    baseDomainName: "" 
+
+  # OpenShift Routes (route.openshift.io/v1). Rendered ONLY when the cluster serves that API
+  # (.Capabilities.APIVersions; `helm template` needs `--api-versions route.openshift.io/v1`) AND enabled is true.
+  # Independent of the engine's routes.* / exposeServiceType (subcharts do not inherit parent values).
+  # Route names are release-scoped: <fabric fullname>-<component>.
+  # Invalid combinations fail at render time (only when a Route would render).
+  # On OpenShift the nginx-class Ingresses (frontend-bff, litellm, langfuse) are expected to generate no Route (not verified on a cluster).
+  # If an Ingress uses ingressClassName openshift-default and shares a host with a Route here, both claim the host.
+  routes:
+    enabled: true
+    annotations: {}            # added to every fabric Route; per-route annotations win on the same key
+    frontendBFF:               # also requires frontendBFF.enabled
+      enabled: true
+      # "" = OpenShift generates the host. Tpl'd, but a templated value (e.g. "{{ .Release.Name }}-bff.<domain>")
+      # cannot be passed via --set (Helm parser): supply it through a values file. Changing it later may need
+      # Route re-creation. With passthrough an explicit host is added to the leaf certificate SANs
+      # (cert-manager re-issues the leaf: restart the fabric pods afterwards). With
+      # certificates.useCustomizedCert=true your own leaf must already contain the host.
+      host: ""
+      # "" = auto: passthrough when certificates.enabled (backend HTTPS), edge when false (backend plain HTTP).
+      # passthrough: client sees the fabric leaf cert (internal CA unless certificates.issuerName is a trusted CA).
+      # reencrypt: router cert to client, router -> pod TLS verified against destinationCACertificate (required).
+      # edge: only valid with certificates.enabled=false. Case-insensitive.
+      termination: ""
+      destinationCACertificate: ""   # PEM of the CA that signs the fabric leaf (reencrypt only). Public CA cert, not a secret.
+      timeout: ""              # haproxy.router.openshift.io/timeout, e.g. "120s" (units us|ms|s|m|h|d; none = ms)
+      annotations: {}
+    litellm:                   # also requires litellm.enabled. edge only (LiteLLM serves plain HTTP).
+      enabled: false           # host = config.aiGateway.ingressHost, else litellm<baseDomainName> (= BFF_LITELLM_PUBLIC_URL host)
+      timeout: ""              # long completions/streams may need e.g. "300s"
+      annotations: {}
+    langfuse:                  # also requires langfuse.enabled. edge only (langfuse-web serves plain HTTP).
+      enabled: false           # host = host of langfuse.langfuse.nextauth.url, which must then be https:// (no port)
+      timeout: ""
+      annotations: {}
+
+  # Builder-style image values.
+  #   image.repository / image.tag / image.imagePullPolicy: global defaults for every fabric-owned container.
+  #   <svc>.imageName: image name under image.repository; or a FULL reference ("<repo>/<name>:<tag>" or
+  #     "...@sha256:...") used verbatim (third-party images: audit, opa).
+  #   <svc>.image.{repository,tag,imagePullPolicy}: optional per-container override of the global values.
+  #   image.init.*: full references of the init containers (tpl'd). additionalPullSecret: extra pull secret (tpl'd).
+  image:
+    repository: wa-registry.prod.hclpnp.com/maestro-dev
+    tag: "2.1.8.0"
+    imagePullPolicy: Always
+    # Init containers (full references, tpl'd). Existing tags are retained for compatibility;
+    # production installations should pin immutable image digests.
+    init:
+      busybox: busybox:1.38.0
+      postgres: postgres:16.14
+  additionalPullSecret: ""   # extra image pull secret name, tpl'd; unioned with global.hclImagePullSecret and imagePullSecrets
+
+  # Common database/middleware credentials and endpoints
+  config:
+    # ---- PostgreSQL ------------------------------------------------------------------------------
+    # Each fabric-owned service has its own `config.<svc>.postgres` block (own login user, own DB, own
+    # password Secret). `config.postgres` below is the ADMIN / shared connection used by the init
+    # containers to provision them. See README "PostgreSQL" for modes (own / shared / legacy).
+    # Per-service keys:
+    #   db, user                 user "" = LEGACY: the service runs with the admin credentials (pre-1.1 behaviour)
+    #   passwordSecretName       "" -> "<fullname>-<service>-postgres" (the generated Secret)
+    #   passwordSecretKey / userSecretKey   key names inside that Secret
+    #   createSecret             create the Secret with a random password when initDatabases is true;
+    #                            false = the Secret must already exist and passwordSecretName must be set
+    #   provision                false = skip the init SQL for this service (role/DB managed by a DBA)
+    #   extensions               PostgreSQL extensions created in the service DB
+    #   shared                   true = the DB is shared with other service roles (objects live in "public")
+    #   host / port / sslMode    optional overrides of config.postgres.*
+    policyManager:
+      postgres:
+        db: "policy-manager"
+        user: "policy-manager"
+        passwordSecretName: ""
+        passwordSecretKey: "password"
+        userSecretKey: "user"
+        createSecret: true
+        provision: true
+        extensions: []
+        shared: false
+
+    memory:
+      postgres:
+        db: "mem0"
+        user: "mem0"
+        passwordSecretName: ""
+        passwordSecretKey: "password"
+        userSecretKey: "user"
+        createSecret: true
+        provision: true
+        extensions: ["vector"]
+        shared: false
+
+    guardrails:
+      postgres:
+        db: "guardrails"
+        user: "guardrails"
+        passwordSecretName: ""
+        passwordSecretKey: "password"
+        userSecretKey: "user"
+        createSecret: true
+        provision: true
+        extensions: []
+        shared: false
+
+    # Used by BOTH eval-service and eval-worker.
+    eval:
+      postgres:
+        db: "eval"
+        user: "eval"
+        passwordSecretName: ""
+        passwordSecretKey: "password"
+        userSecretKey: "user"
+        createSecret: true
+        provision: true
+        extensions: []
+        shared: false
+
+    audit:
+      postgres:
+        db: "audit"
+        user: "audit"
+        passwordSecretName: ""
+        passwordSecretKey: "password"
+        userSecretKey: "user"
+        createSecret: true
+        provision: true
+        extensions: []
+        shared: false
+
+    # ADMIN / shared connection.
+    postgres:
+      host: '{{ printf "%s-pg-db" .Release.Name | trunc 21 | trimSuffix "-" }}-primary'
+      port: 5432
+      sslMode: "require"
+      # true: init containers create/update per-service roles, DBs, grants and extensions with the admin
+      #   credentials, hand over legacy-owned objects, and per-service password Secrets are created when missing.
+      # false: no provisioning and no Secret creation; services use config.<svc>.postgres as-is (Secrets must exist).
+      initDatabases: true
+      # A database that always exists, used for the admin session.
+      adminSessionDB: "postgres"
+      # Default admin = the Percona "postgres" superuser installed with agenticbuilder (pgdb.users).
+      # When adminUserSecretName is set it wins over adminUser and the deprecated `user` key.
+      adminUserSecretName: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-" }}-pguser-postgres'
+      adminUserSecretKey: "user"
+      adminUser: "postgres"          # used only when adminUserSecretName is ""
+      adminPasswordSecretName: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-" }}-pguser-postgres'
+      adminPasswordSecretKey: "password"
+      # Transfer ownership of objects owned by the ADMIN role inside the service's own DB (left by <=1.0.7,
+      # which ran services as the admin) to the service role. Scoped to that DB; never a database-wide
+      # bulk reassignment and never a drop. false = init FAILS if such objects exist.
+      reassignLegacyObjects: true
+      # DEPRECATED (<=1.0.7), honoured only when the matching admin* key is unset/empty:
+      #   user -> adminUser, postgresPasswordSecretName -> adminPasswordSecretName,
+      #   postgresPasswordSecretKey -> adminPasswordSecretKey
+
+    valkey:
+      host: "valkey"
+      port: 6379
+      passwordSecretName: "valkey-password-secret"
+      passwordSecretKey: "password"
+
+    # SINGLE SOURCE OF TRUTH for the AI gateway location, read by the fabric services (memory,
+    # guardrails) and by the UnO engine (as agenticFabric.config.aiGateway).
+    # To use your own external LiteLLM: set `litellm.enabled: false` and point schema/host/port here.
+    # The agentic builder `agenticFabric.gatewayUrl` is hardcoded and must be changed by hand.
+    # With the bundled LiteLLM, `litellm.fullnameOverride` must resolve to the same host
+    # (enforced at render time).
+    aiGateway:
+      schema: "http" # keep http - see the prerequisite note above `litellm:`
+      host: '{{ printf "%s-agenticfabric-ai-gateway" .Release.Name }}'
+      port: 4000
+      ingressHost: "" # Defaults to litellm<baseDomainName> if empty
+
+    # OCI registry (Zot) for policy bundles (policy-manager push, OPA pull) and AGNTCY records.
+    # Default: the Zot nested in the bundled agntcyDir chart (plain HTTP, no auth).
+    # External registry: set schema/host/port (and tlsVerify/auth below). With agntcyDir.enabled=false
+    # host MUST point elsewhere (enforced at render time).
+    ociRegistry:
+      schema: "http" # http => POLICY_MANAGER_OCI_INSECURE=true; https => false. Bundled Zot: keep http (see note above `agntcyDir:`)
+      host: '{{ printf "%s-agntcy-zot" .Release.Name }}'
+      port: 5000
+      policyManagerRepository: "policies"
+      agntcyRepository: "dir"
+      # https only (ignored for http): true | false | "<CA bundle path inside the pod>", e.g. "/ca/ca.crt"
+      # (the fabric CA; extra CAs via fabricAdditionalCASecrets). -> POLICY_MANAGER_OCI_TLS_VERIFY
+      tlsVerify: true
+      # Registry credentials for policy-manager (push). Leave existingSecret empty for anonymous access.
+      # The Secret (release namespace) is created by you; no credentials go in values.
+      # NOTE: the bundled OPA pulls anonymously (policy-manager discovery sends no credentials),
+      # so with opa.enabled the registry must allow anonymous pull of the policy repository.
+      auth:
+        existingSecret: ""
+        usernameKey: "username"
+        passwordKey: "password"
+
+    # With opa.enabled=true the bundled OPA Service is named after host (must be a bare name) and serves http.
+    opa:
+      schema: "http"
+      host: "opa"
+      port: 8181
+      # Rego paths appended to the OPA URL by consumers. {tenant_rego_ns} is substituted per request.
+      memoryPolicyPath: "/v1/data/{tenant_rego_ns}/policies/memory_plane/router/decision_contract"
+      litellmPolicyPath: "v1/data/{tenant_rego_ns}/policies/router/decision_contract"
+      litellmMcpPolicyPath: "v1/data/{tenant_rego_ns}/policies/router/decision_contract"
+      litellmAuthzEnabled: true   # the image default is already true; made explicit and switchable
+
+    # AGNTCY dir apiserver used by frontend-bff. With agntcyDir.enabled=false host MUST
+    # point at an external apiserver (enforced at render time).
+    agntcy:
+      schema: "http" # keep http - see the prerequisite note above `agntcyDir:`
+      host: '{{ printf "%s-agntcy-apiserver" .Release.Name }}'
+      port: 8888
+      dirUrl: '{{ printf "%s-agntcy-apiserver.%s.svc.cluster.local:8888" .Release.Name .Release.Namespace }}'
+      routingSchema: "http"
+      routingHost: '{{ printf "%s-agntcy-apiserver-routing" .Release.Name }}'
+      routingPort: 5555
+
+    runner:
+      schema: "https"
+      host: '{{ (include "uno.fullname" .) }}-agentic-runner-prod'
+      port: 8080
+
+    # OIDC: ONE input. Every fabric OIDC URL is derived from issuerUrl:
+    #   OIDC_ISSUER_URL / OIDC_SERVER_URL / POLICY_MANAGER_OIDC_SERVER_URL = issuerUrl
+    #   OIDC_TOKEN_URL                      = issuerUrl + /protocol/openid-connect/token   (Keycloak shape)
+    #   LITELLM_AUTH_JWT_OIDC_DISCOVERY_URL = issuerUrl + /.well-known/openid-configuration
+    #   LITELLM_AUTH_JWT_AGENTICBUILDER_ISSUERS = [issuerUrl] + extraIssuers
+    # issuerUrl = <base incl. optional relative path, e.g. /auth>/realms/<realm>; a trailing "/" is stripped.
+    # Must equal the `iss` claim of the tokens byte-for-byte. tpl'd.
+    oidc:
+      issuerUrl: "https://unokeycloak.k8s.uat.uno/realms/uno"
+      tokenUrl: ""          # "" = derived (Keycloak). Set only for a non-Keycloak IdP. tpl'd.
+      clientId: "ASAP"      # Keycloak client id (external IdP object, kept). tpl'd.
+      extraIssuers: []      # appended to LITELLM_AUTH_JWT_AGENTICBUILDER_ISSUERS (internal issuers, no aud check)
+  
+    # External keys / telemetry configs
+    openaiApiKey: ""
+    litellmApiKey: ""
+    mem0LitellmApiKey: ""
+    evalLitellmApiKey: ""
+    nemoLitellmApiKey: ""
+    geminiApiKey: ""
+    # Ignored by fabric services while langfuse.enabled=true (bundled Langfuse wins).
+    langfusePublicKey: ""
+    langfuseSecretKey: ""
+    langfuseHost: "https://cloud.langfuse.com"
+    consoleDomainName: "console.k8s.uat.uno"
+
+  # Policy Manager Service
+  policyManager:
+    enabled: true
+    name: policy-manager
+    imageName: hcl-fabric-policy-manager
+    image: {}   # optional override: {repository, tag, imagePullPolicy}
+    port: 8443
+    replicaCount: 1
+    resources:
+      limits:
+        cpu: 1000m
+        memory: 2048Mi
+      requests:
+        cpu: 250m
+        memory: 512Mi
+
+  # Guardrails Service
+  guardrail:
+    enabled: true
+    name: guardrails
+    imageName: hcl-fabric-guardrail
+    image: {}   # optional override: {repository, tag, imagePullPolicy}
+    port: 8443
+    replicaCount: 1
+    resources:
+      limits:
+        cpu: 1000m
+        memory: 2048Mi
+      requests:
+        cpu: 250m
+        memory: 512Mi
+
+  # Memory Service
+  memory:
+    enabled: true
+    name: memory
+    imageName: hcl-fabric-memory
+    image: {}   # optional override: {repository, tag, imagePullPolicy}
+    port: 8443
+    replicaCount: 1
+    resources:
+      limits:
+        cpu: 1000m
+        memory: 2048Mi
+      requests:
+        cpu: 250m
+        memory: 512Mi
+
+  # Evaluation Service
+  eval:
+    enabled: true
+    name: eval-service
+    workerName: eval-worker
+    imageName: hcl-fabric-eval-service
+    image: {}   # optional override: {repository, tag, imagePullPolicy}
+    port: 8443
+    replicaCount: 1
+    evalLitellmEndpoint: ""
+    evalLitellmModelName: "fast-chat"
+    litellmEndpoint: ""
+    litellmModelName: "fast-chat"
+    unoInvokeBaseUrl: ""
+    unoInvokeTlsVerify: "false"
+    runtimeBaseUrl: ""
+    allowedAgentEndpointPrefixes: "*"
+    directoryUrl: ""
+    ociRegistryUrl: ""
+    ociRepository: ""
+    directoryTimeoutSeconds: 20
+    cacheTtlSeconds: 30
+    resources:
+      limits:
+        cpu: 1000m
+        memory: 2048Mi
+      requests:
+        cpu: 250m
+        memory: 512Mi
+
+  # Official LiteLLM AI Gateway Service configuration (subchart)
+  # Plaintext HTTP by design. The vendored litellm-helm 0.4.1 hard-codes HTTP probes
+  # (templates/deployment.yaml:137-151), so an HTTPS listener cannot pass them through values.
+  # Per the SOL-3744 rule, prerequisites whose charts cannot take the custom cert through values
+  # run without SSL. Public access is TLS-terminated at `litellm.ingress`.
+  # `enabled: false` removes the bundled LiteLLM (use your own and set config.aiGateway accordingly).
+  # While enabled, fullnameOverride must stay equal to config.aiGateway.host (both resolve to
+  # <release>-agenticfabric-ai-gateway); if you override one, override both - a mismatch fails the render.
+  litellm:
+    enabled: true
+    fullnameOverride: '{{ printf "%s-agenticfabric-ai-gateway" .Release.Name }}'
+    image:
+      repository: wa-registry.prod.hclpnp.com/maestro-dev/hcl-fabric-ai-gateway
+      tag: "2.1.8.0"
+      pullPolicy: Always
+    # Literal (the LiteLLM chart does not tpl it): keep equal to global.hclImagePullSecret.
+    imagePullSecrets:
+      - name: ""
+    service:
+      type: ClusterIP
+      port: 4000
+    db:
+      deployStandalone: false
+      useExisting: true
+      secret:
+        name: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-" }}-pguser-litellm'
+        usernameKey: user
+        passwordKey: password
+        endpointKey: host
+      endpoint: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-" }}-primary'
+      database: litellm
+      url: 'postgresql://$(DATABASE_USERNAME):$(DATABASE_PASSWORD)@$(DATABASE_HOST):5432/$(DATABASE_NAME)?sslmode=require&schema=litellm'
+    environmentSecrets:
+      - '{{ printf "%s-agenticfabric-sensitive-config" .Release.Name }}'
+    environmentConfigMaps:
+      - '{{ printf "%s-agenticfabric-litellm-opa" .Release.Name }}'
+      - '{{ printf "%s-agenticfabric-litellm-oidc" .Release.Name }}'
+    proxy_config:
+      litellm_settings:
+        drop_params: true
+      model_list:
+        - model_name: gpt-4o-mini
+          litellm_params:
+            model: openai/gpt-4o-mini
+            api_key: os.environ/OPENAI_API_KEY
+        - model_name: gpt-4.1-mini
+          litellm_params:
+            model: openai/gpt-4.1-mini
+            api_key: os.environ/OPENAI_API_KEY
+        - model_name: gpt-5-nano
+          litellm_params:
+            model: openai/gpt-5-nano
+            api_key: os.environ/OPENAI_API_KEY
+        - model_name: gpt-5-mini
+          litellm_params:
+            model: openai/gpt-5-mini
+            api_key: os.environ/OPENAI_API_KEY
+        - model_name: text-embedding-3-small
+          litellm_params:
+            model: openai/text-embedding-3-small
+            api_key: os.environ/OPENAI_API_KEY
+        - model_name: text-embedding-3-large
+          litellm_params:
+            model: openai/text-embedding-3-large
+            api_key: os.environ/OPENAI_API_KEY
+        - model_name: best-chat
+          litellm_params:
+            model: openai/gpt-5-mini
+            api_key: os.environ/OPENAI_API_KEY
+            rpm: 500
+            tpm: 150000
+        - model_name: best-chat
+          litellm_params:
+            model: openai/gpt-4.1-mini
+            api_key: os.environ/OPENAI_API_KEY
+            rpm: 500
+            tpm: 150000
+        - model_name: fast-chat
+          litellm_params:
+            model: openai/gpt-4o-mini
+            api_key: os.environ/OPENAI_API_KEY
+            rpm: 1000
+            tpm: 200000
+        - model_name: fast-chat
+          litellm_params:
+            model: openai/gpt-5-nano
+            api_key: os.environ/OPENAI_API_KEY
+            rpm: 1000
+            tpm: 200000
+      router_settings:
+        routing_strategy: simple-shuffle
+        num_retries: 3
+        retry_after: 5
+        timeout: 60
+        allowed_fails: 2
+        cooldown_time: 120
+        disable_cooldowns: false
+        enable_pre_call_checks: true
+        enable_tag_filtering: true
+        context_window_fallbacks:
+          - fast-chat: ["best-chat"]
+        fallbacks:
+          - gpt-4o-mini: ["fast-chat", "best-chat"]
+          - best-chat: ["fast-chat"]
+          - fast-chat: ["best-chat"]
+      general_settings:
+        master_key: os.environ/PROXY_MASTER_KEY
+        enable_jwt_auth: false
+        custom_auth: custom_auth.main.user_api_key_auth
+        custom_auth_settings:
+          mode: "on"
+        alert_types:
+          - llm_exceptions
+          - llm_too_slow
+          - llm_requests_hanging
+          - budget_alerts
+          - cooldown_deployment
+    envVars:
+      HCL_AUTHORIZATION_HTTPS___WAJWT_API: /authcert/uno-jwt-key.crt
+      HCL_AUTHORIZATION_HTTPS___WAJWT_APIGATEWAY: /authcert/uno-jwt-key.crt
+      HCL_AUTHORIZATION_HTTPS___WAJWT_MCP: /authcert/uno-jwt-key.crt
+      HCL_AUTHORIZATION_ASAP_SYSTEM: /authcert/asap-system.crt
+      STORE_MODEL_IN_DB: "True"
+    volumeMounts:
+      - name: uno-jwt-key-volume
+        mountPath: /authcert/uno-jwt-key.crt
+        subPath: uno-jwt-key.crt
+        readOnly: true
+      - name: asap-system-jwt-volume
+        mountPath: /authcert/asap-system.crt
+        subPath: asap-system.crt
+        readOnly: true
+    volumes:
+      - name: uno-jwt-key-volume
+        secret:
+          secretName: '{{ printf "%s-jwt-key" .Release.Name }}'
+          defaultMode: 420
+          items:
+            - key: tls.crt
+              path: uno-jwt-key.crt
+      - name: asap-system-jwt-volume
+        secret:
+          secretName: '{{ printf "%s-agenticfabric-asap-system-jwt" .Release.Name }}'
+          defaultMode: 420
+          items:
+            - key: tls.crt
+              path: asap-system.crt
+    migrationJob:
+      enabled: true
+    # On OpenShift this nginx Ingress is expected to generate no Route; use routes.litellm.enabled (and you may set litellm.ingress.enabled=false).
+    ingress:
+      enabled: true
+      hosts:
+        - paths:
+            - path: /
+              pathType: ImplementationSpecific
+      annotations:
+        cert-manager.io/cluster-issuer: letsencrypt-prod
+        kubernetes.io/ingress.class: nginx
+        kubernetes.io/tls-acme: "true"
+      tls:
+        - secretName: litellm-ingress-tls
+
+  # Frontend BFF Service
+  frontendBFF:
+    enabled: true
+    name: frontend-bff
+    ingressPrefix: "bff"
+    imageName: hcl-fabric-frontend-bff
+    image: {}   # optional override: {repository, tag, imagePullPolicy}
+    port: 8443 # Service port; targetPort is the named listener port, so it stays 8443 when certificates.enabled=false
+    replicaCount: 1
+    authEnabled: true
+    resources:
+      limits:
+        cpu: 500m
+        memory: 512Mi
+      requests:
+        cpu: 100m
+        memory: 256Mi
+    cors:
+      enabled: true
+      allowedOrigins: "*"
+
+  # Official Agntcy Directory Service configuration (subchart)
+  # Plaintext in-cluster by design (vendored chart is not modified; values only):
+  #  - apiserver gRPC (8888): no file-based server TLS upstream (SPIFFE authn only).
+  #  - zot (5000): its chart could serve TLS, but the dir reconciler has no values hook to mount
+  #    or trust the fabric CA, so zot stays HTTP (POLICY_MANAGER_OCI_INSECURE stays "true").
+  #  - Follow-up: restrict ingress to these Services with a NetworkPolicy.
+  # Known gap: config.agntcy.routingHost targets an optional routing Service (comment only).
+  # agntcyDir.enabled gates the whole stack (Chart.yaml condition): dir apiserver AND its nested Zot.
+  # false => nothing from AGNTCY is rendered; config.ociRegistry.host and config.agntcy.host must then
+  # point at external services (render-time guard). An external https registry also works with
+  # agntcyDir.enabled=true (only the fabric consumers move; the dir apiserver keeps its own Zot).
+  agntcyDir:
+    enabled: true
+    apiserver:
+      postgresql:
+        enabled: false
+      zot:
+        enabled: true   # NOT honoured: the vendored apiserver chart has no condition on zot. Use agntcyDir.enabled.
+        nameOverride: "agntcy-zot"
+        persistence: true
+        serviceHeadless:
+          enabled: true
+        pvc:
+          create: true
+          name: "data"
+          storage: "10Gi"
+          accessModes:
+            - "ReadWriteOnce"
+      spire:
+        enabled: false
+      config:
+        database:
+          type: "postgres"
+          postgres:
+            host: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-" }}-primary'
+            port: 5432
+            database: "agntcy"
+            ssl_mode: "require"
+      existingPostgresSecret:
+        name: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-" }}-pguser-agntcy'
+        userKey: "user"
+        passwordKey: "password"
+      reconciler:
+        config:
+          database:
+            type: "postgres"
+            postgres:
+              host: '{{ printf "%s-%s" .Release.Name "pg-db" | trunc 21 | trimSuffix "-" }}-primary'
+              port: 5432
+              database: "agntcy"
+              ssl_mode: "require"
+
+  # Service-token verification (rendered by agenticFabric.authorization.* into EVERY fabric pod).
+  authorization:
+    # Issuer env var -> Secret whose tls.crt is projected to /authcert/<secret>_<n>.crt
+    # (n = sorted key index). Values are tpl'd; extra variable .unofullname (= uno.fullname: nameOverride or
+    # release name, truncated to 42; same as the engine's "<fullname>-jwt-key"). Empty here because that Secret is created by
+    # the engine chart; the engine and umbrella values.yaml set the three WAJWT keys:
+    #   HCL_AUTHORIZATION_HTTPS___WAJWT_API: "{{ .unofullname }}-jwt-key"
+    #   HCL_AUTHORIZATION_HTTPS___WAJWT_APIGATEWAY: "{{ .unofullname }}-jwt-key"
+    #   HCL_AUTHORIZATION_HTTPS___WAJWT_MCP: "{{ .unofullname }}-jwt-key"
+    # Do not add HCL_AUTHORIZATION_ASAP_SYSTEM / HCL_AUTHORIZATION_AGENTIC_AI_BUILDER_SYSTEM here
+    # (set by systemJwt / builderSystemJwt; the render fails on the duplicate).
+    certs:
+      HCL_AUTHORIZATION_HTTPS___WAJWT_API: "{{ .unofullname }}-jwt-key"
+      HCL_AUTHORIZATION_HTTPS___WAJWT_APIGATEWAY: "{{ .unofullname }}-jwt-key"
+      HCL_AUTHORIZATION_HTTPS___WAJWT_MCP: "{{ .unofullname }}-jwt-key"
+    # Trust system tokens signed by the Agentic AI Builder: mounts ONLY tls.crt of the builder's
+    # cert-manager Secret at /jwt/agenticbuilder/tls.crt -> HCL_AUTHORIZATION_AGENTIC_AI_BUILDER_SYSTEM.
+    builderSystemJwt:
+      # auto: on when global.enableAgenticAIBuilder is true. true: force on (builder installed
+      # separately in the SAME namespace; set secretName). false: off.
+      enabled: auto
+      # tpl'd. Must equal the builder's agenticbuilder.jwt.cert.name ("<builder fullname>-ab-jwt").
+      # Change it if the builder sets nameOverride/fullNameOverride or uses another release.
+      secretName: '{{ printf "%s-agentic" .Release.Name | trunc 63 | trimSuffix "-" }}-ab-jwt'
+
+  # Fabric system-token (iss=asap-system) RSA keypair.
+  # Issued by cert-manager as a self-signed Certificate; the resulting Secret
+  # (tls.crt + tls.key) is mounted read-only at /security/jwt in every fabric pod:
+  # tls.crt + tls.key in signer pods (guardrails, memory, eval-service, eval-worker),
+  # tls.crt only elsewhere. Mirrors the docker-compose deploy-certs/jwt mount.
+  systemJwt:
+    # Master switch. When false, no Issuer/Certificate is created and no volume,
+    # volumeMount or env var is injected — services fall back to their static API keys.
+    enabled: true
+    # Set to true when the tls.crt/tls.key Secret is provisioned outside this chart
+    # (External Secrets, Vault, manual). Requires certSecretName. Skips Issuer+Certificate.
+    useCustomizedCert: false
+    # Secret (and Certificate) name. Defaults to "<fullname>-asap-system-jwt".
+    certSecretName: ""
+    # Reference an existing cert-manager Issuer instead of creating the self-signed one.
+    issuerName: ""
+    # Certificate lifetime / renewal window (cert-manager duration strings).
+    duration: 2160h   # 90d
+    renewBefore: 360h # 15d
+    organization: "HCL"
+    commonName: "asap-system"
+    # RSA key size. RS256 signing requires RSA; do not switch to ECDSA.
+    keySize: 2048
+    # TTL of the system JWTs signed with this key (JWT_SYSTEM_TOKEN_TTL_SECONDS).
+    tokenTtlSeconds: 3600
+    # File mode for the projected Secret. 0444 so the key is readable regardless of
+    # runAsUser; tighten to 0440 only if podSecurityContext.fsGroup is also set.
+    defaultMode: 0444
+  # Internal HTTPS for policy-manager, guardrails, memory, eval-service, frontend-bff and audit-consumer.
+  # cert-manager chain (same pattern as agenticbuilder):
+  #   selfSigned Issuer -> isCA Certificate -> CA Issuer -> one leaf Certificate
+  # The leaf Secret (tls.crt, tls.key, ca.crt) is mounted as a directory at /https and its
+  # ca.crt at /ca. The images read <PREFIX>ENABLE_HTTPS and friends (same contract as compose).
+  # uvicorn loads the certificate once at start: restart the pods after each leaf renewal
+  # (see README, "Restart-on-renewal runbook").
+  certificates:
+    # Master switch. When false no cert-manager object or TLS volume is rendered and every
+    # service runs ONE plain-HTTP listener (<PREFIX>ENABLE_HTTPS=false) on port 8000.
+    # Service ports stay 8443 (targetPort is the named port); only the scheme of hand-written consumer URLs
+    # (agenticbuilder railsUrl/memory.baseUrl) must switch to http.
+    enabled: true
+    # Bring your own CA keypair: name of a Secret (tls.crt/tls.key) in the release namespace.
+    # Skips the self-signed Issuer and the CA Certificate. May be the agenticbuilder CA
+    # (<release>-...-selfsigned-ca) when installed in the same namespace.
+    caPairSecretName: "ca-key-pair"
+    # Reference an existing namespaced cert-manager Issuer (kind Issuer; ClusterIssuer is not
+    # supported) instead of the one this chart creates. Skips the CA objects and the CA Issuer.
+    issuerName: ""
+    # Provide the leaf Secret (tls.crt, tls.key, ca.crt) outside this chart. Requires certSecretName.
+    useCustomizedCert: false
+    certSecretName: ""
+    # Leaf lifetime / renewal window. The renewBefore window is the time you have to restart pods.
+    duration: 2160h   # 90d
+    renewBefore: 360h # 15d
+    # The CA outlives every leaf (nothing in cert-manager checks this). CA rotationPolicy is Never,
+    # so a renewed CA keeps the same key and subject and issued leaves keep verifying.
+    caDuration: 26280h   # 3y
+    caRenewBefore: 720h  # 30d
+    # Explicit (not left to cert-manager defaults, which changed in 1.18/1.19).
+    revisionHistoryLimit: 1
+    organization: "HCL"
+    keySize: 2048
+    # File mode of the projected Secret. 0444 so the key is readable regardless of runAsUser
+    # (same rationale as systemJwt.defaultMode); tighten to 0440 only with podSecurityContext.fsGroup.
+    defaultMode: 0444
+    # Annotations added to every TLS-serving Deployment, e.g. for a Secret-watching restarter.
+    deploymentAnnotations: {}
+    # fabricAdditionalCASecrets lists Secrets (release namespace) holding extra CAs to trust, e.g. for
+    # LiteLLM, Postgres, OIDC or the agenticbuilder/uno CA. Same entry formats as agenticbuilder's
+    # common.truststore.agenticAdditionalCASecrets; values go through tpl:
+    #   - "my-ca-secret"                                   # uses key ca.crt
+    #   - secretName: "{{ .Release.Name }}-ext-ca"
+    #     secretKey: root.pem                              # optional, defaults to ca.crt
+    # Each CA is projected into every fabric pod as /ca/<secretName>.crt next to the fabric
+    # ca.crt and loaded via TRUSTSTORE_CA_FOLDER_PATH=/ca. Applies even when enabled is false.
+    # A missing Secret keeps the pods in ContainerCreating.
+    fabricAdditionalCASecrets: []
+
+  # httpGet probes for the TLS-serving pods (scheme follows certificates.enabled). The kubelet does not
+  # verify the certificate on HTTPS httpGet probes, so a probe pass does not prove the cert is valid.
+  probes:
+    timeoutSeconds: 5
+    startup:
+      periodSeconds: 5
+      failureThreshold: 60
+    readiness:
+      periodSeconds: 10
+      failureThreshold: 3
+    liveness:
+      periodSeconds: 20
+      failureThreshold: 3
+
+  # Optional Agntcy Identity Service configuration (subchart)
+  # No cert/volume values exist in the vendored chart: internal traffic is plain HTTP. The UI
+  # ingress TLS (public side) is unaffected.
+  # NOTICE: AGNTCY Identity Service is currently in ALPHA release.
+  agntcyIdentity:
+    enabled: false
+    # Prerequisite identity chart key (name fixed by the vendored chart). Independent from config.oidc:
+    # identity computes `<serverUrl>/realms/<realm>` itself, or uses issuerUrl when set. See README 'OIDC'
+    # for keeping both in sync.
+    # NOTE (wa): the Nexus identity artifact reads `.Values.oidc` (not `keycloak`, as in ASAP's vendored copy),
+    # so the override block is keyed `oidc:` here (plan Step 0.1d / A6).
+    oidc:
+      serverUrl: "https://unokeycloak.k8s.uat.uno"  # Base Keycloak server URL
+      realm: "uno"                      # Realm name (e.g. uno)
+      clientId: "agntcy-ui"                               # Keycloak public Client ID for Identity UI
+      issuerUrl: ""                                       # Optional full issuer URL (computed if empty)
+      loginUrl: ""                                        # Optional login URL (computed if empty)
+    backend:
+        enabled: true
+        image:  
+          tag: "0.0.73"
+        db:
+          host: '{{ printf "%s-pg-db" .Release.Name | trunc 21 | trimSuffix "-" }}-primary'
+          port: 5432
+          name: "agntcy"
+          username: "postgres"
+          passwordSecretName: '{{ printf "%s-pg-db" .Release.Name | trunc 21 | trimSuffix "-" }}-pguser-postgres'
+          passwordSecretKey: "password"
+          useSsl: "true"
+    node:
+      image:
+        tag: "0.0.26"
+    vault:
+      image:
+        tag: "2.2"
+    ui:
+      enabled: true
+      image:
+        tag: "0.0.73"
+      ingress:
+        enabled: true
+
+  # Optional Langfuse (vendored langfuse/langfuse chart, values only) - QUICK INSTALL, NOT FOR PRODUCTION.
+  # Cluster preconditions: Kubernetes >= 1.28, Helm >= 3.17, cert-manager, clickhouse-operator 0.0.8 with CRDs
+  # Established (see README "Quick-install prerequisites"). All dependencies (Postgres, ClickHouse, Valkey,
+  # SeaweedFS S3) are bundled by the Langfuse chart.
+  # While enabled, the fabric IGNORES config.langfuseHost/langfusePublicKey/langfuseSecretKey and uses
+  # http://<fullnameOverride>-web:3000 plus the generated Secret "langfuse-quickinstall" (keys, salt,
+  # nextauth secret, encryption key, UI admin password). One quick-install Langfuse per namespace.
+  langfuse:
+    enabled: false
+    # Literal (not tpl'd by the Langfuse chart). The fabric derives the web URL from it.
+    fullnameOverride: langfuse
+    langfuse:
+      # UI exposed through the Langfuse chart's own Ingress (default backend: <fullnameOverride>-web:http).
+      # Host, TLS secret and nextauth.url are literals (not tpl'd): override all three per environment and
+      # keep nextauth.url == <scheme>://<ingress host> (https when tls.enabled or TLS terminated upstream,
+      # else http). Do NOT add nginx backend-protocol HTTPS: langfuse-web
+      # serves plain HTTP. In-cluster consumers keep using http://<fullnameOverride>-web:3000.
+      # On OpenShift this nginx Ingress is expected to generate no Route; use routes.langfuse.enabled (and you may set langfuse.langfuse.ingress.enabled=false).
+      ingress:
+        enabled: true
+        className: nginx
+        annotations: {}
+        hosts:
+          - host: langfuse.k8s.uat.uno       # placeholder: langfuse<baseDomainName>
+            paths:
+              - path: /
+                pathType: Prefix
+        tls:
+          enabled: false                     # set true (and nextauth.url to https://) once a cert is available
+          secretName: langfuse-ingress-tls
+      nextauth:
+        url: http://langfuse.k8s.uat.uno     # must match ingress host + scheme (public URL for UI links/auth redirects)
+        secret:
+          secretKeyRef: { name: langfuse-quickinstall, key: NEXTAUTH_SECRET }
+      salt:
+        secretKeyRef: { name: langfuse-quickinstall, key: SALT }
+      encryptionKey:
+        secretKeyRef: { name: langfuse-quickinstall, key: ENCRYPTION_KEY }
+      web:
+        pod:
+          # Headless init: org/project/user created on first start with the known fabric keys.
+          additionalEnv:
+            - { name: LANGFUSE_INIT_ORG_ID, value: agentic-fabric }
+            - { name: LANGFUSE_INIT_ORG_NAME, value: Agentic Fabric }
+            - { name: LANGFUSE_INIT_PROJECT_ID, value: agentic-fabric }
+            - { name: LANGFUSE_INIT_PROJECT_NAME, value: agentic-fabric }
+            - name: LANGFUSE_INIT_PROJECT_PUBLIC_KEY
+              valueFrom: { secretKeyRef: { name: langfuse-quickinstall, key: LANGFUSE_PUBLIC_KEY } }
+            - name: LANGFUSE_INIT_PROJECT_SECRET_KEY
+              valueFrom: { secretKeyRef: { name: langfuse-quickinstall, key: LANGFUSE_SECRET_KEY } }
+            - { name: LANGFUSE_INIT_USER_EMAIL, value: admin@example.com }
+            - { name: LANGFUSE_INIT_USER_NAME, value: admin }
+            - name: LANGFUSE_INIT_USER_PASSWORD
+              valueFrom: { secretKeyRef: { name: langfuse-quickinstall, key: LANGFUSE_INIT_USER_PASSWORD } }
+    clickhouse:
+      # Disabled so helm template/lint/GitOps diffs render without the operator CRDs. Without the operator,
+      # install still fails (no matches for kind ClickHouseCluster); see README preconditions.
+      crdCheck: false
+      cluster:
+        replicas: 1
+        storage:
+          size: 10Gi                         # chart default 100Gi per pod
+      keeper:
+        replicas: 1                          # chart default 3 (odd number required)
+
+  # Optional OPA (fabric-owned Deployment + Service + ConfigMap) - QUICK INSTALL, NOT FOR PRODUCTION.
+  # Plain HTTP, ClusterIP only. The Service is named config.opa.host (default "opa") on config.opa.port,
+  # so memory's OPA_URL needs no change. Policies are pulled from the policy-manager discovery endpoint
+  # (api/v1/opa/discovery), as in CLEAN_PREREQUISITE.md section 6.
+  opa:
+    enabled: true
+    # Third-party image: full reference, never gets the fabric registry/tag.
+    imageName: "openpolicyagent/opa:1.22.4-envoy"
+    image:
+      imagePullPolicy: IfNotPresent
+    # "" = this release's policy-manager (https + fabric CA when certificates.enabled). tpl'd.
+    bundleServerUrl: ""
+    resources:
+      requests: { cpu: 200m, memory: 256Mi }
+      limits: { cpu: "1", memory: 1Gi }
+
+  # Audit Consumer Service (Redpanda Connect) - optional service, enabled by default
+  audit:
+    enabled: true
+    name: audit-consumer
+    # Third-party image: full reference, never gets the fabric registry/tag.
+    imageName: "redpandadata/connect:4.111.1"
+    image:
+      imagePullPolicy: IfNotPresent
+    port: 4195
+    replicaCount: 1
+    resources:
+      limits:
+        cpu: 500m
+        memory: 512Mi
+      requests:
+        cpu: 100m
+        memory: 128Mi
+    config:
+      logLevel: "INFO"
+      monthlyPartitioning: "false"
+      dlqStream: "audit:dlq"
+      valkey:
+        url: ""
+        db: 0
+      # postgres moved to config.audit.postgres (top of this file).
+      postgresDsn: ""
+      s3:
+        endpoint: ""
+        bucket: "asap-platform-audit-logs"
+        accessKeyId: ""
+        secretAccessKey: ""
+        region: "us-east-1"
+      defaultTenant:
+        id: "default"
+        name: "Default Tenant"
+        sinks: "postgres"

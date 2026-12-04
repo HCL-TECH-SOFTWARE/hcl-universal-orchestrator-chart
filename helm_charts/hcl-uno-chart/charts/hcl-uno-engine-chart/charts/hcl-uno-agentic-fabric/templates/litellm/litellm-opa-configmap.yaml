@@ -1,0 +1,22 @@
+{{- /*
+LiteLLM -> OPA wiring, derived from the single config.opa block (also follows an external OPA).
+Why a ConfigMap and not litellm.envVars: the vendored LiteLLM chart tpl's envVars in SUBCHART
+context, which cannot read the parent's config.opa; literals there would duplicate config.opa.
+Hooked in through litellm.environmentConfigMaps. env beats envFrom, so a user litellm.envVars entry
+can still override any key.
+NOTE: the vendored pod template cannot carry a checksum annotation, so after changing config.opa run
+`kubectl rollout restart deploy/<release>-agenticfabric-ai-gateway`.
+*/ -}}
+{{- if .Values.litellm.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-agenticfabric-litellm-opa" .Release.Name }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+data:
+  LITELLM_OPA_BASE_URL: {{ include "agenticFabric.buildURLFromConfig" (list . "opa") | quote }}
+  LITELLM_OPA_POLICY_PATH: {{ tpl (toString .Values.config.opa.litellmPolicyPath) . | quote }}
+  LITELLM_MCP_OPA_POLICY_PATH: {{ tpl (toString .Values.config.opa.litellmMcpPolicyPath) . | quote }}
+  LITELLM_AUTHZ_ENABLED: {{ .Values.config.opa.litellmAuthzEnabled | toString | quote }}
+{{- end }}

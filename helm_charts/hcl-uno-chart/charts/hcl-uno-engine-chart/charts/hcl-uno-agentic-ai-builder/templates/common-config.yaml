@@ -121,3 +121,30 @@ data:
     CALLBACK_URL: https://{{ $fullname }}-{{ .Values.ams.name }}:{{ default "8080" (tpl (toString .Values.ams.port) .) }}/key-resolution
     UNOGENAIURL: {{ printf "https://%s-console:8443/ui/genai-proxy/uno/api/v1/ai/agent" (include "uno.fullname" .)  }}
     TELEMETRY_PREFIX: "application_agenticbuilder_"
+
+    # Agentic Fabric Platform Integration Configuration
+    {{- if and .Values.global (eq (toString .Values.global.enableAgenticFabric) "true") }}
+    ENABLE_AGENTIC_FABRIC: "true"
+    ASAP_GATEWAY_URL: {{ tpl (default "" .Values.agenticFabric.gatewayUrl) . | quote }}
+    FABRIC_LLM_GATEWAY_URL: {{ tpl (default "" .Values.agenticFabric.gatewayUrl) . | quote }}
+    ASAP_GATEWAY_SSL_VERIFY: {{ tpl (default "false" .Values.agenticFabric.gatewaySslVerify) . | quote }}
+    ASAP_GATEWAY_JWT_TOKEN: {{ tpl (default "" .Values.agenticFabric.gatewayJwtToken) . | quote }}
+    ASAP_RAILS_URL: {{ tpl (default "" .Values.agenticFabric.railsUrl) . | quote }}
+    AGNTCY_ENABLED: {{ tpl (default "false" .Values.agenticFabric.agntcy.enabled) . | quote }}
+    AGNTCY_ENABLE: {{ tpl (default "false" .Values.agenticFabric.agntcy.enabled) . | quote }}
+    AGNTCY_DIR_URL: {{ tpl (default "" .Values.agenticFabric.agntcy.dirUrl) . | quote }}
+    AGNTCY_SERVER_ADDRESS: {{ tpl (default "" .Values.agenticFabric.agntcy.dirUrl) . | quote }}
+    FABRIC_MCP_GATEWAY_URL: {{ tpl (default "" .Values.agenticFabric.agntcy.dirUrl) . | quote }}
+    EXECUTOR_TOKEN: {{ tpl (default "" .Values.agenticFabric.agntcy.executorToken) . | quote }}
+    AGNTCY_IDENTITY_ENABLED: {{ tpl (default "false" .Values.agenticFabric.agntcyIdentity.enabled) . | quote }}
+    AGNTCY_IDENTITY_SERVER_ADDRESS: {{ tpl (default "" .Values.agenticFabric.agntcyIdentity.serverAddress) . | quote }}
+    MEM0_ENABLED: {{ tpl (default "false" .Values.agenticFabric.memory.enabled) . | quote }}
+    MEM0_BASE_URL: {{ tpl (default "" .Values.agenticFabric.memory.baseUrl) . | quote }}
+    FABRIC_MEMORY_URL: {{ tpl (default "" .Values.agenticFabric.memory.baseUrl) . | quote }}
+    MEM0_SSL_VERIFY: {{ tpl (default "false" .Values.agenticFabric.memory.sslVerify) . | quote }}
+    MEM0_PROFILES_PATH: {{ tpl (default "/profiles/allowed" .Values.agenticFabric.memory.profilesPath) . | quote }}
+    MEM0_API_KEY: {{ tpl (default "" .Values.agenticFabric.memory.apiKey) . | quote }}
+    MEM0_RECALL_LIMIT: {{ tpl (default "5" .Values.agenticFabric.memory.recallLimit) . | quote }}
+    {{- else }}
+    ENABLE_AGENTIC_FABRIC: "false"
+    {{- end }}

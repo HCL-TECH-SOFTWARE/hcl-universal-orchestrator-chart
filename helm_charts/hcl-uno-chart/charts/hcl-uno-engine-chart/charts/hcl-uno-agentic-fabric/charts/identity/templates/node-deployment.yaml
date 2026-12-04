@@ -1,0 +1,67 @@
+{{- if or .Values.enabled (and .Values.global .Values.global.enableAgntcyIdentity) }}
+{{- if .Values.node.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "identity.fullname" . }}-node
+  labels:
+    {{- include "identity.labels" . | nindent 4 }}
+    app.kubernetes.io/component: node
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "identity.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: node
+  template:
+    metadata:
+      labels:
+        {{- include "identity.labels" . | nindent 8 }}
+        app.kubernetes.io/component: node
+    spec:
+      containers:
+        - name: node
+          image: "{{ .Values.node.image.repository }}:{{ .Values.node.image.tag }}"
+          imagePullPolicy: {{ .Values.node.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.node.service.httpPort }}
+              protocol: TCP
+            - name: grpc
+              containerPort: {{ .Values.node.service.grpcPort }}
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ include "identity.fullname" . }}-backend-configmap
+          env:
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ tpl .Values.backend.db.passwordSecretName . }}
+                  key: {{ .Values.backend.db.passwordSecretKey | default "password" }}
+          resources:
+            {{- toYaml .Values.node.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "identity.fullname" . }}-node
+  labels:
+    {{- include "identity.labels" . | nindent 4 }}
+    app.kubernetes.io/component: node
+spec:
+  type: {{ .Values.node.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.node.service.httpPort }}
+      targetPort: http
+      protocol: TCP
+    - name: grpc
+      port: {{ .Values.node.service.grpcPort }}
+      targetPort: grpc
+      protocol: TCP
+  selector:
+    {{- include "identity.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: node
+{{- end }}
+{{- end }}

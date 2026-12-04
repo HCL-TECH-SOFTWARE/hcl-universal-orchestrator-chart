@@ -1,0 +1,172 @@
+{{- if and .Values.audit .Values.audit.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-{{ .Values.audit.name }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: {{ .Values.audit.name }}
+{{- with .Values.certificates.deploymentAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+{{- end }}
+spec:
+  replicas: {{ .Values.audit.replicaCount | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "agenticFabric.selectorLabels" . | nindent 6 }}
+      app: {{ .Values.audit.name }}
+  template:
+    metadata:
+      labels:
+        {{- include "agenticFabric.labels" . | nindent 8 }}
+        app: {{ .Values.audit.name }}
+    spec:
+      {{- include "agenticFabric.podSettings" . | nindent 6 }}
+      {{- include "agenticFabric.pull.secret" . | nindent 6 }}
+      initContainers:
+        {{- include "agenticFabric.postgres.waitContainer" (list . "audit") | nindent 8 }}
+        {{- if include "agenticFabric.postgres.needsProvision" (list . "audit") }}
+        {{- include "agenticFabric.postgres.provisionContainer" (list . "audit") | nindent 8 }}
+        {{- end }}
+        - name: init-wait-for-valkey
+          image: {{ include "agenticFabric.initImage" (list . "busybox") }}
+          env:
+            - name: VALKEY_HOST
+              value: {{ tpl (default "valkey" .Values.config.valkey.host) . | quote }}
+            - name: VALKEY_PORT
+              value: {{ tpl (toString (default 6379 .Values.config.valkey.port)) . | quote }}
+          command: ['sh', '-c', 'until nc -z "$VALKEY_HOST" "$VALKEY_PORT"; do echo waiting for $VALKEY_HOST:$VALKEY_PORT; sleep 5; done;']
+        {{- /* Runs as the SERVICE role (admin only in legacy mode): it owns its database (own mode) or has
+               CREATE on it (shared mode), so no CREATE DATABASE is needed here. */}}
+        {{- $pg := include "agenticFabric.postgres.service" (list . "audit") | fromYaml }}
+        - name: init-create-audit-schema
+          image: {{ include "agenticFabric.initImage" (list . "postgres") }}
+          env:
+            - name: PGHOST
+              value: {{ $pg.host | quote }}
+            - name: PGPORT
+              value: {{ $pg.port | quote }}
+            - name: PGSSLMODE
+              value: {{ $pg.sslMode | quote }}
+            - name: PGDATABASE
+              value: {{ $pg.db | quote }}
+            - name: PGUSER
+              {{- if $pg.userFromSecret }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pg.userFromSecret.name | quote }}
+                  key: {{ $pg.userFromSecret.key | quote }}
+              {{- else }}
+              value: {{ $pg.user | quote }}
+              {{- end }}
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pg.secretName | quote }}
+                  key: {{ $pg.passwordSecretKey | quote }}
+          command:
+            - sh
+            - -c
+            - |
+              set -e
+              psql -X -v ON_ERROR_STOP=1 -c "
+                CREATE SCHEMA IF NOT EXISTS audit_t_default_tenant_37a8;
+                CREATE TABLE IF NOT EXISTS audit_t_default_tenant_37a8.audit_events (
+                    event_id        UUID        NOT NULL,
+                    schema_version  INTEGER     NOT NULL,
+                    ts              TIMESTAMPTZ NOT NULL,
+                    service         TEXT        NOT NULL,
+                    actor           TEXT,
+                    tenant_id       TEXT        NOT NULL,
+                    action          TEXT        NOT NULL,
+                    resource        TEXT,
+                    decision        TEXT        NOT NULL,
+                    reason          TEXT,
+                    request_id      TEXT,
+                    parent_event_id UUID,
+                    agent_chain     JSONB
+                );
+                CREATE INDEX IF NOT EXISTS audit_events_tenant_ts_idx ON audit_t_default_tenant_37a8.audit_events (tenant_id, ts);
+                CREATE INDEX IF NOT EXISTS audit_events_action_ts_idx ON audit_t_default_tenant_37a8.audit_events (action, ts);
+              "
+      volumes:
+        - name: config-volume
+          configMap:
+            name: {{ include "agenticFabric.fullname" . }}-audit-configmap
+{{- include "agenticFabric.authorization.volumes" (dict "ctx" . "signsSystemJwt" false) | nindent 8 }}
+{{- include "agenticFabric.tls.volumes" . | nindent 8 }}
+      containers:
+        - name: {{ .Values.audit.name }}
+          {{- include "agenticFabric.containerSecurityContext" . | nindent 10 }}
+          {{- include "agenticFabric.image" (list . .Values.audit) | nindent 10 }}
+          {{- include "agenticFabric.imagePullPolicy" (list . .Values.audit) | nindent 10 }}
+          # args, not command: the image ENTRYPOINT is /redpanda-connect and `command` would replace it.
+          args: ["run", "/connect/config/redpanda-connect.yaml"]
+          ports:
+            # Connect keeps listening on 4195 whatever the scheme, so the containerPort helper
+            # (which maps to 8443 under TLS) is deliberately not used here.
+            - containerPort: {{ .Values.audit.port | default 4195 }}
+              name: {{ include "agenticFabric.portName" . }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "agenticFabric.fullname" . }}-common-configmap
+          env:
+            {{- include "agenticFabric.postgresEnvConfigWithFallback" (list . "audit") | nindent 12 }}
+            {{- if .Values.audit.config.postgresDsn }}
+            - name: POSTGRES_DSN
+              value: {{ .Values.audit.config.postgresDsn | quote }}
+            {{- else }}
+            - name: POSTGRES_DSN
+              value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$(POSTGRES_HOST):$(POSTGRES_PORT)/$(POSTGRES_DB)?sslmode=$(PGSSLMODE)"
+            {{- end }}
+            - name: VALKEY_HOST
+              value: {{ tpl (default "valkey" .Values.config.valkey.host) . | quote }}
+            - name: VALKEY_PORT
+              value: {{ tpl (toString (default 6379 .Values.config.valkey.port)) . | quote }}
+            - name: VALKEY_DB
+              value: {{ default "0" (toString .Values.audit.config.valkey.db) | quote }}
+            {{- if .Values.config.valkey.passwordSecretName }}
+            - name: VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ tpl .Values.config.valkey.passwordSecretName . | quote }}
+                  key: {{ tpl (default "password" .Values.config.valkey.passwordSecretKey) . | quote }}
+            {{- end }}
+{{- include "agenticFabric.authorization.env" (dict "ctx" . "signsSystemJwt" false) | nindent 12 }}
+            - name: AUDIT_VALKEY_URL
+              value: {{ include "agenticFabric.auditValkeyUrl" . | quote }}
+            {{- if .Values.certificates.enabled }}
+            # Connect serves HTTPS only when BOTH files are set (http.cert_file/key_file in the
+            # pipeline config); they are always rendered together.
+            - name: AUDIT_HTTP_CERT_FILE
+              value: "/https/tls.crt"
+            - name: AUDIT_HTTP_KEY_FILE
+              value: "/https/tls.key"
+            {{- end }}
+            - name: AUDIT_LOG_LEVEL
+              value: {{ .Values.audit.config.logLevel | default "INFO" | quote }}
+            - name: AUDIT_MONTHLY_PARTITIONING
+              value: {{ .Values.audit.config.monthlyPartitioning | default "false" | quote }}
+            - name: AUDIT_DLQ_STREAM
+              value: {{ .Values.audit.config.dlqStream | default "audit:dlq" | quote }}
+            - name: S3_ENDPOINT
+              value: {{ .Values.audit.config.s3.endpoint | default "" | quote }}
+            - name: S3_AUDIT_BUCKET
+              value: {{ .Values.audit.config.s3.bucket | default "asap-platform-audit-logs" | quote }}
+            - name: AWS_ACCESS_KEY_ID
+              value: {{ .Values.audit.config.s3.accessKeyId | default "" | quote }}
+            - name: AWS_SECRET_ACCESS_KEY
+              value: {{ .Values.audit.config.s3.secretAccessKey | default "" | quote }}
+            - name: AWS_REGION
+              value: {{ .Values.audit.config.s3.region | default "us-east-1" | quote }}
+          volumeMounts:
+            - name: config-volume
+              mountPath: /connect/config/redpanda-connect.yaml
+              subPath: redpanda-connect.yaml
+{{- include "agenticFabric.tls.volumeMounts" . | nindent 12 }}
+{{- include "agenticFabric.authorization.volumeMounts" (dict "ctx" . "signsSystemJwt" false) | nindent 12 }}
+{{- include "agenticFabric.probes" (dict "ctx" . "path" "/ping" "readinessPath" "/ready") | nindent 10 }}
+          resources:
+            {{- toYaml .Values.audit.resources | nindent 12 }}
+{{- end }}

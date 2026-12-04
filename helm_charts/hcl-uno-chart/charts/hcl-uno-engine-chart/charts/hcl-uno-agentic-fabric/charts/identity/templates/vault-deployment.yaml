@@ -1,0 +1,56 @@
+{{- if or .Values.enabled (and .Values.global .Values.global.enableAgntcyIdentity) }}
+{{- if .Values.vault.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "identity.fullname" . }}-vault
+  labels:
+    {{- include "identity.labels" . | nindent 4 }}
+    app.kubernetes.io/component: vault
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "identity.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: vault
+  template:
+    metadata:
+      labels:
+        {{- include "identity.labels" . | nindent 8 }}
+        app.kubernetes.io/component: vault
+    spec:
+      containers:
+        - name: vault
+          image: "{{ .Values.vault.image.repository }}:{{ .Values.vault.image.tag }}"
+          imagePullPolicy: {{ .Values.vault.image.pullPolicy }}
+          ports:
+            - name: vault-port
+              containerPort: {{ .Values.vault.service.port }}
+              protocol: TCP
+          env:
+            - name: VAULT_DEV_ROOT_TOKEN_ID
+              value: {{ .Values.vault.rootToken | default "default" | quote }}
+            - name: VAULT_DEV_LISTEN_ADDRESS
+              value: "0.0.0.0:{{ .Values.vault.service.port }}"
+          resources:
+            {{- toYaml .Values.vault.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "identity.fullname" . }}-vault
+  labels:
+    {{- include "identity.labels" . | nindent 4 }}
+    app.kubernetes.io/component: vault
+spec:
+  type: {{ .Values.vault.service.type }}
+  ports:
+    - name: vault-port
+      port: {{ .Values.vault.service.port }}
+      targetPort: vault-port
+      protocol: TCP
+  selector:
+    {{- include "identity.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: vault
+{{- end }}
+{{- end }}

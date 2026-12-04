@@ -1,0 +1,525 @@
+# =============================================================================
+# ASAP - Audit Fanout Consumer
+# ADR-001 Phase M3
+#
+# Destinations are resolved from each tenant's audit_sinks catalog entry.
+#
+# IMPORTANT:
+#   The original audit event is NEVER replaced while resolving routing.
+#
+#   Routing decisions are stored in message body fields:
+#     _route_postgres
+#     _route_s3
+#
+#   Metadata copies are retained for diagnostics/logging.
+# =============================================================================
+
+logger:
+  level: "${AUDIT_LOG_LEVEL:DEBUG}"
+
+# Built-in HTTP server (probes /ping, /ready; metrics). HTTPS only when BOTH files are set;
+# empty defaults keep plain HTTP (certificates.enabled=false).
+http:
+  address: "0.0.0.0:4195"
+  cert_file: "${AUDIT_HTTP_CERT_FILE:}"
+  key_file: "${AUDIT_HTTP_KEY_FILE:}"
+
+# =============================================================================
+# INPUT
+# =============================================================================
+
+input:
+  redis_streams:
+    url: "${AUDIT_VALKEY_URL:redis://asap-valkey:6379/0}"
+    kind: simple
+    streams:
+      - "audit:events"
+    body_key: "data"
+    consumer_group: "audit-consumer-group"
+    client_name: "asap-audit-consumer"
+
+# =============================================================================
+# CACHE
+# =============================================================================
+
+cache_resources:
+  - label: valkey_catalog_cache
+    redis:
+      url: "${AUDIT_VALKEY_URL:redis://asap-valkey:6379/0}"
+      retries:
+        initial_interval: 500ms
+        max_interval: 2s
+        max_elapsed_time: 30s
+
+# =============================================================================
+# PIPELINE
+# =============================================================================
+
+pipeline:
+  processors:
+
+    # -------------------------------------------------------------------------
+    # 1. Initial payload size validation
+    # -------------------------------------------------------------------------
+    - bloblang: |
+        meta dlq_reason = if content().length() > 1048576 {
+          "size_exceeded"
+        } else {
+          ""
+        }
+
+    # -------------------------------------------------------------------------
+    # 2. Parse JSON
+    # -------------------------------------------------------------------------
+    - try:
+        - bloblang: |
+            root = if metadata("dlq_reason").or("") != "" {
+              {"raw_payload": content().string()}
+            } else {
+              content().parse_json()
+            }
+
+    - catch:
+        - bloblang: |
+            meta dlq_reason = "invalid_json"
+            root = {"raw_payload": content().string()}
+
+    # -------------------------------------------------------------------------
+    # 3. Validate required fields
+    # -------------------------------------------------------------------------
+    - bloblang: |
+        let existing_reason = metadata("dlq_reason").or("")
+        let required_fields_valid = this.event_id.or("").type() == "string" &&
+          this.tenant_id.or("").type() == "string" &&
+          this.action.or("").type() == "string" &&
+          this.service.or("").type() == "string" &&
+          this.ts.or("").type() == "string"
+        let version = this.schema_version.or(-1)
+
+        meta dlq_reason = if $existing_reason != "" {
+          $existing_reason
+        } else if this.type() != "object" {
+          "invalid_body"
+        } else if !$required_fields_valid {
+          "missing_or_invalid_required_fields"
+        } else if $version != 1 && $version != "1" {
+          "unsupported_schema_version"
+        } else {
+          ""
+        }
+
+    # -------------------------------------------------------------------------
+    # 4. Log received event
+    # -------------------------------------------------------------------------
+    - log:
+        level: DEBUG
+        message: 'AUDIT received event_id=${! this.event_id.or("unknown") } tenant_id=${! this.tenant_id.or("unknown") } action=${! this.action.or("unknown") } service=${! this.service.or("unknown") } schema_version=${! this.schema_version.or("missing") } dlq_reason=${! meta("dlq_reason") }'
+
+    # -------------------------------------------------------------------------
+    # 5. Check action catalog existence
+    #
+    # IMPORTANT:
+    # request_map creates a branch copy.
+    # result_map writes the cache result back into the original branch root.
+    # -------------------------------------------------------------------------
+    - branch:
+        request_map: |
+          root = this
+        processors:
+          - cache:
+              resource: valkey_catalog_cache
+              operator: exists
+              key: 'audit:catalog:action:${! this.action }'
+        result_map: |
+          root._action_catalog_found = content().parse_json().catch(false)
+
+    # -------------------------------------------------------------------------
+    # 6. Initialize action catalog
+    # -------------------------------------------------------------------------
+    - bloblang: |
+        root = this
+        root._action_catalog = {}
+
+    # -------------------------------------------------------------------------
+    # 7. Load action catalog
+    # -------------------------------------------------------------------------
+    - branch:
+        request_map: |
+          root = if this._action_catalog_found == true {
+            this
+          } else {
+            deleted()
+          }
+        processors:
+          - cache:
+              resource: valkey_catalog_cache
+              operator: get
+              key: 'audit:catalog:action:${! this.action }'
+        result_map: |
+          root._action_catalog = content().parse_json().catch({})
+
+    # -------------------------------------------------------------------------
+    # 8. Validate action catalog entry
+    # -------------------------------------------------------------------------
+    - bloblang: |
+        let current_reason = metadata("dlq_reason").or("")
+        let action_entry = if this._action_catalog.type() == "object" {
+          this._action_catalog
+        } else {
+          {}
+        }
+
+        let action_matches = $action_entry.action.or("") == this.action.or("")
+        let service_matches = $action_entry.service.or("") == this.service.or("")
+        let enabled_is_boolean = $action_entry.enabled.or(null).type() == "bool"
+
+        let valid_action = $action_entry.type() == "object" &&
+          $action_matches &&
+          $service_matches &&
+          $enabled_is_boolean
+
+        meta action_disabled = $valid_action && $action_entry.enabled == false
+
+        meta dlq_reason = if $current_reason != "" {
+          $current_reason
+        } else if !$valid_action {
+          "action_not_catalogued_or_invalid"
+        } else {
+          ""
+        }
+
+    # -------------------------------------------------------------------------
+    # 9. Log action catalog resolution
+    # -------------------------------------------------------------------------
+    - log:
+        level: DEBUG
+        message: 'AUDIT action event_id=${! this.event_id.or("unknown") } tenant_id=${! this.tenant_id.or("unknown") } catalog_found=${! this._action_catalog_found } disabled=${! meta("action_disabled") } dlq_reason=${! meta("dlq_reason") }'
+
+    # -------------------------------------------------------------------------
+    # 10. Drop disabled actions
+    # -------------------------------------------------------------------------
+    - bloblang: |
+        root = if meta("action_disabled").string() == "true" &&
+                    metadata("dlq_reason").or("") == "" {
+          deleted()
+        } else {
+          this
+        }
+
+    # -------------------------------------------------------------------------
+    # 11. Check tenant catalog existence
+    #
+    # DO NOT use:
+    #   root = this
+    #
+    # inside result_map.
+    #
+    # content() is the cache result and root is the original branch message.
+    # -------------------------------------------------------------------------
+    - branch:
+        request_map: |
+          root = this
+        processors:
+          - cache:
+              resource: valkey_catalog_cache
+              operator: exists
+              key: 'audit:catalog:tenant:${! this.tenant_id }'
+        result_map: |
+          root._tenant_catalog_found = content().parse_json().catch(false)
+
+    # -------------------------------------------------------------------------
+    # 12. Initialize tenant catalog
+    # -------------------------------------------------------------------------
+    - bloblang: |
+        root = this
+        root._tenant_catalog = {}
+
+    # -------------------------------------------------------------------------
+    # 13. Load tenant catalog
+    # -------------------------------------------------------------------------
+    - branch:
+        request_map: |
+          root = if this._tenant_catalog_found == true {
+            this
+          } else {
+            deleted()
+          }
+        processors:
+          - cache:
+              resource: valkey_catalog_cache
+              operator: get
+              key: 'audit:catalog:tenant:${! this.tenant_id }'
+        result_map: |
+          root._tenant_catalog = content().parse_json().catch({})
+
+    # -------------------------------------------------------------------------
+    # 14. Resolve tenant and destinations
+    # -------------------------------------------------------------------------
+    - bloblang: |
+        # Preserve the original event. Assigning root._route_* without this
+        # would replace the body with only the routing flags, causing sink
+        # inserts with null event_id and losing the event payload.
+        root = this
+
+        let current_reason = metadata("dlq_reason").or("")
+
+        let tenant = if this._tenant_catalog.type() == "object" {
+          this._tenant_catalog
+        } else {
+          {}
+        }
+
+        let tenant_found = $tenant.tenant_key.or("") != ""
+        let catalog_tenant_id = $tenant.tenant_id_check.or("")
+        let tenant_state = $tenant.state.or("")
+        let sinks = $tenant.audit_sinks.or([])
+        let sinks_are_array = $sinks.type() == "array"
+
+        let sinks_supported = if $sinks_are_array {
+          $sinks.length() > 0 &&
+          $sinks.map_each(sink -> ["postgres", "s3"].contains(sink)).contains(false) == false
+        } else {
+          false
+        }
+
+        let pg_schema = $tenant.pg_schema.or("")
+        let s3_prefix = $tenant.s3_prefix.or("")
+
+        let pg_target_valid = !$sinks.contains("postgres") ||
+          ($pg_schema.re_match("^[a-z][a-z0-9_]*$") && $pg_schema.has_prefix("audit_t_"))
+
+        let s3_target_valid = !$sinks.contains("s3") ||
+          ($s3_prefix.has_prefix("audit/") && !$s3_prefix.contains(".."))
+
+        let targets_valid = $pg_target_valid && $s3_target_valid
+
+        let tenant_matches = $catalog_tenant_id != "" &&
+          $catalog_tenant_id == this.tenant_id
+
+        let tenant_active = $tenant_state == "active"
+
+        let routing_valid = $sinks.length() > 0 &&
+          $sinks_supported &&
+          $targets_valid
+
+        let destination_valid = $current_reason == "" &&
+          $tenant_found &&
+          $tenant_matches &&
+          $tenant_active &&
+          $routing_valid
+
+        # ---------------------------------------------------------------------
+        # Metadata used for diagnostics and dynamic destination values.
+        # ---------------------------------------------------------------------
+        meta tenant_key = $tenant.tenant_key.or("")
+
+        meta audit_sinks = if $sinks_are_array {
+          $sinks.join(",")
+        } else {
+          "missing"
+        }
+
+        meta pg_schema = $pg_schema
+        meta s3_prefix = $s3_prefix
+
+        # ---------------------------------------------------------------------
+        # IMPORTANT:
+        # Routing flags are stored in the MESSAGE BODY.
+        #
+        # Output switch uses:
+        #   this._route_postgres
+        #   this._route_s3
+        #
+        # This avoids the metadata visibility issue encountered previously.
+        # ---------------------------------------------------------------------
+        root._route_postgres = $destination_valid && $sinks.contains("postgres")
+        root._route_s3 = $destination_valid && $sinks.contains("s3")
+
+        # Metadata copies retained for diagnostics.
+        meta route_postgres = root._route_postgres
+        meta route_s3 = root._route_s3
+
+        meta dlq_reason = if $current_reason != "" {
+          $current_reason
+        } else if !$tenant_found {
+          "unknown_tenant"
+        } else if !$tenant_matches {
+          "tenant_id_mismatch"
+        } else if $tenant_state != "active" {
+          "tenant_disabled: " + $tenant_state
+        } else if !($sinks_are_array && $sinks_supported && $targets_valid) {
+          "invalid_or_unsupported_tenant_routing"
+        } else if !$routing_valid {
+          "unrouted"
+        } else {
+          ""
+        }
+
+    # -------------------------------------------------------------------------
+    # 15. Routing diagnostic log
+    # -------------------------------------------------------------------------
+    - log:
+        level: DEBUG
+        message: 'AUDIT routing event_id=${! this.event_id.or("unknown") } tenant_id=${! this.tenant_id.or("unknown") } tenant_catalog_found=${! this._tenant_catalog_found } pg_schema=${! meta("pg_schema") } route_postgres=${! meta("route_postgres") } route_s3=${! meta("route_s3") } dlq_reason=${! meta("dlq_reason") }'
+
+    # -------------------------------------------------------------------------
+    # 16. Sink diagnostic log
+    # -------------------------------------------------------------------------
+    - log:
+        level: DEBUG
+        message: 'AUDIT sinks event_id=${! this.event_id.or("unknown") } audit_sinks=${! meta("audit_sinks") }'
+
+    # -------------------------------------------------------------------------
+    # 17. Final cleanup
+    #
+    # IMPORTANT:
+    # _route_postgres and _route_s3 are intentionally preserved.
+    # -------------------------------------------------------------------------
+    - bloblang: |
+        let reason = metadata("dlq_reason").or("")
+
+        let original = this.without(
+          "_action_catalog",
+          "_action_catalog_found",
+          "_tenant_catalog",
+          "_tenant_catalog_found"
+        )
+
+        root = if $reason != "" {
+          {
+            "dlq_reason": $reason,
+            "received_at": now().ts_format("2006-01-02T15:04:05.000Z"),
+            "original": $original
+          }
+        } else {
+          $original
+        }
+
+# =============================================================================
+# OUTPUT
+# =============================================================================
+
+output:
+  broker:
+    pattern: fan_out
+
+    outputs:
+
+      # =======================================================================
+      # POSTGRESQL
+      # =======================================================================
+      - switch:
+          cases:
+            # IMPORTANT:
+            # Route based on message body, NOT metadata.
+            - check: 'this._route_postgres == true'
+              output:
+                sql_raw:
+                  driver: postgres
+                  dsn: "${POSTGRES_DSN}"
+                  unsafe_dynamic_query: true
+                  query: |
+                    INSERT INTO ${! meta("pg_schema") }.audit_events (
+                      event_id,
+                      schema_version,
+                      ts,
+                      service,
+                      actor,
+                      tenant_id,
+                      action,
+                      resource,
+                      decision,
+                      reason,
+                      request_id,
+                      parent_event_id,
+                      agent_chain
+                    )
+                    VALUES (
+                      $1,
+                      $2,
+                      $3,
+                      $4,
+                      $5,
+                      $6,
+                      $7,
+                      $8,
+                      $9,
+                      $10,
+                      $11,
+                      $12,
+                      $13
+                    )
+
+                  args_mapping: |
+                    root = [
+                      this.event_id,
+                      this.schema_version.or(1).number(),
+                      this.ts,
+                      this.service,
+                      this.actor,
+                      this.tenant_id,
+                      this.action,
+                      if this.resource != null {
+                        this.resource.string()
+                      } else {
+                        null
+                      },
+                      this.decision,
+                      this.reason,
+                      if this.request_id != null && this.request_id != "" {
+                        this.request_id
+                      } else {
+                        null
+                      },
+                      if this.parent_event_id != null && this.parent_event_id != "" {
+                        this.parent_event_id
+                      } else {
+                        null
+                      },
+                      if this.agent_chain != null {
+                        this.agent_chain.string()
+                      } else {
+                        null
+                      }
+                    ]
+
+            # switch requires >= 2 cases
+            - check: ""
+              output:
+                drop: {}
+
+      # =======================================================================
+      # S3 / MINIO
+      # =======================================================================
+      - switch:
+          cases:
+            - check: 'this._route_s3 == true'
+              output:
+
+                processors:
+                  # Remove internal routing flags from JSON body before S3 write
+                  - bloblang: |
+                      root = this.without("_route_postgres", "_route_s3")
+                stdout:
+                  codec: lines
+            - check: ""
+              output:
+                drop: {}
+
+      # =======================================================================
+      # DEAD LETTER QUEUE
+      # =======================================================================
+      - switch:
+          cases:
+            - check: 'metadata("dlq_reason").or("") != ""'
+              output:
+                redis_streams:
+                  url: "${AUDIT_VALKEY_URL:redis://asap-valkey:6379/0}"
+                  stream: "${AUDIT_DLQ_STREAM:audit:dlq}"
+                  body_key: "data"
+                  max_length: 100000
+
+            # switch requires >= 2 cases
+            - check: ""
+              output:
+                drop: {}

@@ -21,12 +21,23 @@
 
 {{- define "common.mhsKey" -}}
 {{- if .Values.licenseServerKey }}
-{{- printf "%s"  (tpl ( .Values.licenseServerKey |default "") .)  -}}
+{{- printf "%s"  (tpl (include "uno.credential.value" .Values.licenseServerKey) .) -}}
 {{- else if .Values.global.licenseServerKey }}
-{{- printf "%s"  (tpl ( .Values.global.licenseServerKey |default "") .)  -}}
+{{- printf "%s"  (tpl (include "uno.credential.value" .Values.global.licenseServerKey) .) -}}
 {{- else  }}
-{{- printf "%s"  (tpl ( .Values.config.license.licenseServerKey |default "") .)  -}}
+{{- printf "%s"  (tpl (include "uno.credential.value" .Values.config.license.licenseServerKey) .) -}}
 {{- end -}}
+{{- end -}}
+
+{{/* support credentials supplied as either direct values or from external secrets (done via name;key map). */}}
+{{- define "uno.credential.value" -}}
+{{- if kindIs "string" . -}}
+{{- . -}}
+{{- end -}}
+{{- end -}}
+{{- define "uno.credential.secretKeyRef" -}}
+name: {{ .name | quote }}
+key: {{ .key | quote }}
 {{- end -}}
 
 {{- define "baseImageName" -}}
@@ -40,10 +51,6 @@
 {{- $myList =  concat $myList (list "console" "agentmanager" "executor" "gateway" "eventmanager" "iaa" "orchestrator" "scheduler" "toolbox" "timer" "storage" "audit" "notification") -}}
 {{- else if eq .Values.global.deploymentType  "aio" -}}
 {{- $myList =  append $myList "console-aio"  -}}
-{{- end -}}
-
-{{- if .Values.global.enableUnoAIPilot }}
-{{- $myList =  append $myList "pilot-notification" -}}
 {{- end -}}
 
 {{- if eq "true" (include "uno.enableMultitenant" .) }}
@@ -62,7 +69,7 @@
 {{- define "uno.microservices.externalservices.list" -}}
 {{- $fullName := include "fullname" . -}}
 {{- $myList := list -}}
-{{- if .Values.global.enableAgenticAIBuilder -}}
+{{- if eq "true" (include "uno.enableAgenticAIBuilder" .) -}}
 {{- $myList = append $myList (printf "https://%s-agentic-%s-headless:%s" $fullName .Values.agenticAIBuilder.ams.name (toString .Values.agenticAIBuilder.ams.port)) -}}
 {{- end -}}
 {{ toJson $myList }}
@@ -135,6 +142,23 @@ Usage:
 {{- $configEnabled := eq (toString ($multitenant.enabled | default false)) "true" -}}
 {{- $globalEnabled := eq (toString ($global.enableMultitenant | default false)) "true" -}}
 {{- or $configEnabled $globalEnabled -}}
+{{- end -}}
+
+{{/*
+Resolves whether the Agentic AI Builder is enabled using either:
+- .Values.global.enableAgenticAIBuilder
+- .Values.global.enableAgenticFabric
+
+Usage:
+{{- if eq "true" (include "uno.enableAgenticAIBuilder" .) }}
+...
+{{- end }}
+*/}}
+{{- define "uno.enableAgenticAIBuilder" -}}
+{{- $global := .Values.global | default dict -}}
+{{- $builderEnabled := eq (toString ($global.enableAgenticAIBuilder | default false)) "true" -}}
+{{- $fabricEnabled := eq (toString ($global.enableAgenticFabric | default false)) "true" -}}
+{{- or $builderEnabled $fabricEnabled -}}
 {{- end -}}
 
 {{/*
@@ -261,7 +285,7 @@ prometheus.io/path: "/q/metrics"
 {{- end -}}
 
 {{- define "uno.common.label" -}}
-uno.microservice.version: 2.1.6.0
+uno.microservice.version: 2.1.8.0
 app.kubernetes.io/name: {{ .Release.Name | quote}}
 app.kubernetes.io/managed-by: {{ .Release.Service | quote }}
 app.kubernetes.io/instance: {{ .Release.Name | quote }}
@@ -276,6 +300,12 @@ release: {{ .Release.Name | quote }}
 
 {{- define "uno.tenantmanager.env" -}}
 {{ $fullName := include "fullname" . }}
+- name: UNO_GENAI_ADMINKEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Release.Name }}-uno-secret
+      key: ADMIN_KEY
+      optional: true
 # uno.tenantmanager.tenant.db.prefix
 - name: UNO_TENANTMANAGER_TENANT_DB_PREFIX
   value: {{ .Values.config.multitenant.tenantDbPrefix | quote }}
@@ -375,14 +405,13 @@ release: {{ .Release.Name | quote }}
 - name: UNO_TENANTMANAGER_MAIL_SEND_SUBSCRIBED
   value: {{ .Values.config.multitenant.eMailSendForSubscribed | quote }}
 {{- if .Values.config.multitenant.marketplace.HCLSoftware.enabled }}
+# HCL Software Marketplace integration
 #uno.tenantmanager.mail.other-recipients.enabled
 - name: UNO_TENANTMANAGER_MAIL_OTHER_RECIPIENTS_ENABLED
   value: {{ .Values.config.multitenant.eMailOtherRecipientsEnabled | quote }}
 #uno.tenantmanager.mail.other-recipients
 - name: UNO_TENANTMANAGER_MAIL_OTHER_RECIPIENTS
   value: {{ .Values.config.multitenant.eMailOtherRecipients | quote }}
-# HCL Software Marketplace integration
-
 # uno.tenantmanager.marketplace.enabled
 - name: UNO_TENANTMANAGER_MARKETPLACE_ENABLED
   value: "true"
@@ -592,7 +621,7 @@ release: {{ .Release.Name | quote }}
 {{- end }}
 - name: QUARKUS_OIDC_CLIENT_ID
   value: {{ .Values.authentication.oidc.clientId | quote }}
-{{- if (.Values.global.sofySolutionContext) }}
+{{- if and (not (kindIs "map" .Values.authentication.oidc.credentialSecret)) (.Values.global.sofySolutionContext) }}
 - name: QUARKUS_OIDC_CREDENTIALS_SECRET
   valueFrom:
     secretKeyRef:
@@ -603,16 +632,30 @@ release: {{ .Release.Name | quote }}
 - name: QUARKUS_OIDC_CREDENTIALS_SECRET
   valueFrom:
     secretKeyRef:
+      {{- if kindIs "map" .Values.authentication.oidc.credentialSecret }}
+      {{- include "uno.credential.secretKeyRef" .Values.authentication.oidc.credentialSecret | nindent 6 }}
+      {{- else }}
       name: {{ .Release.Name }}-uno-secret
       key: OIDC_SECRET
+      {{- end }}
       optional: true
 {{- end }}
 - name: QUARKUS_OIDC_TOKEN_STATE_MANAGER_ENCRYPTION_REQUIRED
   value: {{ .Values.authentication.oidc.encryptTokensInCookie | quote }}
+- name: QUARKUS_OIDC_TOKEN_STATE_MANAGER_ENCRYPTION_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Release.Name }}-uno-secret
+      key: OIDC_TOKEN_STATE_MANAGER_ENCRYPTION_SECRET
+      optional: false
 - name: QUARKUS_OIDC_TOKEN_STATE_MANAGER_SPLIT_TOKENS
   value: {{ .Values.authentication.oidc.splitTokensInCookie | quote }}
 - name: QUARKUS_OIDC_TLS_VERIFICATION
   value: {{ .Values.authentication.oidc.tlsVerification | quote }}
+{{- if .Values.authentication.oidc.redirectPath }}
+- name: QUARKUS_OIDC_AUTHENTICATION_REDIRECT_PATH
+  value: {{ .Values.authentication.oidc.redirectPath | quote }}
+{{- end }}
 {{- else }}
 - name: QUARKUS_OIDC_TENANT_ENABLED
   value: "false"
@@ -700,8 +743,13 @@ release: {{ .Release.Name | quote }}
 
 {{- define "common.env.variable" -}}
 {{ $mhsUrl := include "common.mhsUrl" . }}
-{{ $mhsKey := include "common.mhsKey" . }}
 {{ $fullName := include "fullname" . }}
+{{- $mhsKey := .Values.config.license.licenseServerKey }}
+{{- if .Values.licenseServerKey }}
+{{- $mhsKey = .Values.licenseServerKey }}
+{{- else if .Values.global.licenseServerKey }}
+{{- $mhsKey = .Values.global.licenseServerKey }}
+{{- end }}
 {{- if .Values.deployment.global.debug }}
 - name: UNO_DEBUG_SCRIPTS
   value: {{ .Values.deployment.global.debug | quote }}
@@ -711,6 +759,14 @@ release: {{ .Release.Name | quote }}
 {{- if (.Values.config.engine).allowed_referer }}
 - name: UNO_ALLOWED_REFERER
   value: {{ .Values.config.engine.allowed_referer | quote }}
+{{- end }}
+{{- if .Values.config.webhooks.maxSizeBytes }}
+- name: WEBHOOK_MAX_SIZE_BYTES
+  value: {{  printf "%d" (int .Values.config.webhooks.maxSizeBytes) | quote }}
+{{- end }}
+{{- if .Values.kafka.maxRequestSize }}
+- name: MP_MESSAGING_CONNECTOR_SMALLRYE_KAFKA_MAX_REQUEST_SIZE
+  value: {{  printf "%d" (int .Values.kafka.maxRequestSize) | quote }}
 {{- end }}
 {{- if eq "true" (include "uno.enableMultitenant" .) }}
 - name: QUARKUS_PROFILE
@@ -734,7 +790,15 @@ release: {{ .Release.Name | quote }}
 - name: UNO_LICENSE_SERVER_MHS_URL
   value: {{ $mhsUrl | quote }}
 - name: UNO_LICENSE_SERVER_MHS_KEY
-  value: {{ $mhsKey  | quote }}
+  valueFrom:
+    secretKeyRef:
+      {{- if kindIs "map" $mhsKey }}
+      {{- include "uno.credential.secretKeyRef" $mhsKey | nindent 6 }}
+      {{- else }}
+      name: {{ .Release.Name }}-uno-secret
+      key: LICENSE_SERVER_MHS_KEY
+      {{- end }}
+      optional: false
 - name: UNO_LICENSE_PROXY_HOSTNAME
   value: {{ .Values.config.license.proxy.hostname | quote }}
 - name: UNO_LICENSE_PROXY_PORT
@@ -744,8 +808,12 @@ release: {{ .Release.Name | quote }}
 - name: UNO_LICENSE_PROXY_PASSWORD
   valueFrom:
     secretKeyRef:
+      {{- if kindIs "map" .Values.config.license.proxy.password }}
+      {{- include "uno.credential.secretKeyRef" .Values.config.license.proxy.password | nindent 6 }}
+      {{- else }}
       name: {{ .Release.Name }}-uno-secret
       key: LICENSE_PROXY_PASSWORD
+      {{- end }}
       optional: true
 - name: LICENSE
   value: {{ .Values.global.license | quote }} 
@@ -821,14 +889,22 @@ release: {{ .Release.Name | quote }}
 - name: UNO_GENAI_CLIENT_PROXY_PASSWORD
   valueFrom:
     secretKeyRef:
+      {{- if kindIs "map" .Values.config.genai.proxy.password }}
+      {{- include "uno.credential.secretKeyRef" .Values.config.genai.proxy.password | nindent 6 }}
+      {{- else }}
       name: {{ .Release.Name }}-uno-secret
       key: GENAI_PROXY_PASSWORD
+      {{- end }}
       optional: true
 - name: UNO_GENAI_LICENSE_CUSTOM_KEY
   valueFrom:
     secretKeyRef:
+      {{- if kindIs "map" .Values.config.genai.betaKey }}
+      {{- include "uno.credential.secretKeyRef" .Values.config.genai.betaKey | nindent 6 }}
+      {{- else }}
       name: {{ .Release.Name }}-uno-secret
       key: GENAI_API_KEY
+      {{- end }}
       optional: true
 {{- if .Values.config.endpoint.console }}
 - name: UNO_CONSOLE_ENDPOINT
@@ -937,8 +1013,12 @@ release: {{ .Release.Name | quote }}
 - name: QUARKUS_MONGODB_CREDENTIALS_PASSWORD
   valueFrom:
     secretKeyRef:
+      {{- if kindIs "map" .Values.database.password }}
+      {{- include "uno.credential.secretKeyRef" .Values.database.password | nindent 6 }}
+      {{- else }}
       name: {{ .Release.Name }}-uno-secret
       key: DB_PASSWORD
+      {{- end }}
       optional: false
 - name: QUARKUS_MONGODB_TLS
   value: {{ .Values.database.tls | quote}}
@@ -953,10 +1033,8 @@ release: {{ .Release.Name | quote }}
 - name: KAFKA_BOOTSTRAP_SERVERS
   # if additional bootstrap servers are required, add a comma separated list
   value: {{ (tpl ( .Values.kafka.url) .) | quote}}
-{{- if .Values.kafka.configureTopicOnStart }}
 - name: UNO_CREATE_TOPICS_ENABLE
   value: {{ .Values.kafka.configureTopicOnStart | quote}}
-{{- end }}
 {{- if .Values.kafka.kerberosServiceName }}
 - name: KAFKA_SASL_KERBEROS_SERVICE_NAME
   value: {{ .Values.kafka.kerberosServiceName | quote}}
@@ -979,8 +1057,12 @@ release: {{ .Release.Name | quote }}
 - name: KAFKA_PASSWORD
   valueFrom:
     secretKeyRef:
+      {{- if kindIs "map" .Values.kafka.password }}
+      {{- include "uno.credential.secretKeyRef" .Values.kafka.password | nindent 6 }}
+      {{- else }}
       name: {{ .Release.Name }}-uno-secret
       key: KAFKA_PASSWORD
+      {{- end }}
       optional: false
 {{- end }}
 {{- if .Values.kafka.tls }}
@@ -1045,7 +1127,7 @@ release: {{ .Release.Name | quote }}
 - name: UNO_SECURITY_ENABLE_EXECUTOR_SANDBOX
   value: {{ .Values.deployment.executor.enableExecutorSandbox | quote}}
 - name: UNO_IAA_ADMIN_USERNAME
-  value: {{ .Values.authentication.adminName | quote}}
+  value: {{ .Values.authentication.adminName | default "wauser" | quote}}
 - name: UNO_DISABLE_HOSTNAMEVERIFY
   value: {{ .Values.config.certificates.disableHostnameVerification | quote}}
 {{- if eq .Values.global.deploymentType  "aio" }}
@@ -1073,6 +1155,8 @@ release: {{ .Release.Name | quote }}
   value: "https://localhost:8443"
 - name: UNO_NOTIFICATION_CLIENT_URL
   value: "https://localhost:8443"
+- name: UNO_AIAGENT_INTERNAL_TOOLS_PROVIDERS
+  value: "https://localhost:8443"
 {{- else }}
 - name: UNO_IAA_CLIENT_URL
   value: https://{{ $fullName }}-iaa:8443
@@ -1098,6 +1182,8 @@ release: {{ .Release.Name | quote }}
   value: https://{{ $fullName }}-eventmanager:8443
 - name: UNO_NOTIFICATION_CLIENT_URL
   value: https://{{ $fullName }}-notification:8443
+- name: UNO_AIAGENT_INTERNAL_TOOLS_PROVIDERS
+  value: "https://{{ $fullName }}-gateway:8443,https://{{ $fullName }}-orchestrator:8443"
 {{- end }}
 - name: CONSOLE_LOGOUT_ENABLED
   value: {{ .Values.config.console.enableLogout | default "false" | quote}}
@@ -1106,8 +1192,12 @@ release: {{ .Release.Name | quote }}
 - name: UNO_AES_ENCRYPTION_PASSKEY
   valueFrom:
       secretKeyRef:
+        {{- if kindIs "map" .Values.config.encryption.keySecret }}
+        {{- include "uno.credential.secretKeyRef" .Values.config.encryption.keySecret | nindent 8 }}
+        {{- else }}
         name: {{ .Release.Name }}-uno-secret
         key: ENCRYPTION_KEY
+        {{- end }}
         optional: false
 - name: PRODUCT_DEPLOYMENT_ID
   valueFrom:
@@ -1171,7 +1261,7 @@ volumes:
       defaultMode: 0664
       secretName: {{ $dwcsecretname  | quote }}
 {{- end }}
-{{- if .Values.global.enableAgenticAIBuilder }}
+{{- if eq "true" (include "uno.enableAgenticAIBuilder" .) }}
   - name: {{ $fullName }}-agenticbuilder-jwt-cert-volume
     secret:
       defaultMode: 0644
@@ -1188,6 +1278,16 @@ volumes:
       - key: tls.crt
         path: {{ tpl .Values.agenticAIBuilder.certificates.certSecretName . }}.crt
 {{- end }}
+{{- end }}
+{{- $fabricTLSSecret := include "uno.agenticFabricTLSSecretName" . }}
+{{- if $fabricTLSSecret }}
+  - name: {{ $fabricTLSSecret }}-cert-volume
+    secret:
+      defaultMode: 0664
+      secretName: {{ $fabricTLSSecret | quote }}
+      items:
+      - key: ca.crt
+        path: {{ $fabricTLSSecret }}.crt
 {{- end }}
   - name: ext-agent-cert-volume
     secret:
@@ -1238,13 +1338,18 @@ volumeMounts:
   - name: {{ tpl . $}}-cert-ext-volume
     mountPath: /security/ext_agt_depot/additionalCAs/{{ tpl . $}}
 {{- end }}
-{{- if .Values.global.enableAgenticAIBuilder }}
+{{- if eq "true" (include "uno.enableAgenticAIBuilder" .) }}
   - name: {{ $fullName }}-agenticbuilder-jwt-cert-volume
     mountPath: /security/certs/agenticbuilder/
 {{- if .Values.agenticAIBuilder.certificates.certSecretName }}
   - name: {{ tpl .Values.agenticAIBuilder.certificates.certSecretName . }}-cert-volume
     mountPath: /security/certs/additionalCAs/{{ tpl .Values.agenticAIBuilder.certificates.certSecretName . }}
 {{- end }}
+{{- end }}
+{{- $fabricTLSSecret := include "uno.agenticFabricTLSSecretName" . }}
+{{- if $fabricTLSSecret }}
+  - name: {{ $fabricTLSSecret }}-cert-volume
+    mountPath: /security/certs/additionalCAs/{{ $fabricTLSSecret }}
 {{- end }}
 {{- end -}}
 
@@ -1355,6 +1460,12 @@ gcr.io/blackjack-209019/services/uno
 
 {{- define "uno.genai.env.configuration" -}}
 {{- /* Default model configuration (provider-agnostic) - new values take precedence */ -}}
+- name: UNO_GENAI_ADMINKEY
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Release.Name }}-uno-secret
+      key: ADMIN_KEY
+      optional: true
 {{- if .Values.config.genai.defaultModel }}
 - name: UNO_GENAI_DEFAULT_MODEL
   value: {{ .Values.config.genai.defaultModel | quote }}
@@ -1386,11 +1497,8 @@ gcr.io/blackjack-209019/services/uno
 - name: UNO_GENAI_PLATFORM_OLLAMA_MODELS_ACTIVE
   value: {{ .Values.config.genai.agentModels.ollamaModels | quote }}
 {{- end }}
-{{- /* Validation configuration */ -}}
-{{- if hasKey .Values.config.genai.validation "failOnMissingCosts" }}
-- name: UNO_GENAI_VALIDATION_FAIL_ON_MISSING_COSTS
-  value: {{ .Values.config.genai.validation.failOnMissingCosts | quote }}
-{{- end }}
+- name: UNO_GENAI_METERED
+  value: {{ .Values.config.genai.metered | quote }}
 {{- /* Service configuration with estimated tokens */ -}}
 {{- if .Values.config.genai.serviceConfig }}
 {{- /* Backward compatibility: support old internalAgentsModel */ -}}
@@ -1478,14 +1586,16 @@ gcr.io/blackjack-209019/services/uno
 - name: UNO_GENAI_PLATFORM_BEDROCK_ACCESSKEY
   value: {{ .Values.global.cloudCredentials.aws.accessKeyId | quote }}
 {{- end }}
-{{- if .Values.global.cloudCredentials.aws.secretAccessKey }}
 - name: UNO_GENAI_PLATFORM_BEDROCK_SECRET
   valueFrom:
     secretKeyRef:
+      {{- if kindIs "map" .Values.global.cloudCredentials.aws.secretAccessKey }}
+      {{- include "uno.credential.secretKeyRef" .Values.global.cloudCredentials.aws.secretAccessKey | nindent 6 }}
+      {{- else }}
       name: {{ .Release.Name }}-cloud-credentials
       key: AWS_SECRET_KEY
-      optional: false
-{{- end }}
+      {{- end }}
+      optional: true
 {{- if .Values.global.cloudCredentials.aws.region }}
 - name: UNO_GENAI_PLATFORM_BEDROCK_LOCATION
   value: {{ .Values.global.cloudCredentials.aws.region | quote }}
@@ -1495,17 +1605,19 @@ gcr.io/blackjack-209019/services/uno
   value: {{ .Values.global.cloudCredentials.aws.roleArn | quote }}
 {{- end }}
 {{- if .Values.global.cloudCredentials.azure.serviceUrl }}
-- name: UNO_GENAI_PLATFORM_AZURE_OPENAI_URL
+- name: UNO_GENAI_PLATFORM_AZUREOPENAI_URL
   value: {{ .Values.global.cloudCredentials.azure.serviceUrl | quote }}
 {{- end }}
-{{- if .Values.global.cloudCredentials.azure.apiKey }}
-- name: UNO_GENAI_PLATFORM_AZURE_OPENAI_API_KEY
+- name: UNO_GENAI_PLATFORM_AZUREOPENAI_API_KEY
   valueFrom:
     secretKeyRef:
+      {{- if kindIs "map" .Values.global.cloudCredentials.azure.apiKey }}
+      {{- include "uno.credential.secretKeyRef" .Values.global.cloudCredentials.azure.apiKey | nindent 6 }}
+      {{- else }}
       name: {{ .Release.Name }}-cloud-credentials
       key: AZURE_AI_SERVICE_APIKEY
-      optional: false
-{{- end }}
+      {{- end }}
+      optional: true
 {{- if .Values.global.cloudCredentials.openai.baseUrl }}
 - name: UNO_GENAI_PLATFORM_OPENAI_BASE_URL
   value: {{ .Values.global.cloudCredentials.openai.baseUrl | quote }}
@@ -1514,14 +1626,16 @@ gcr.io/blackjack-209019/services/uno
 - name: UNO_GENAI_PLATFORM_OPENAI_URL
   value: {{ printf "%s%s" .Values.global.cloudCredentials.openai.baseUrl .Values.global.cloudCredentials.openai.genaiUri | quote}}
 {{- end }}
-{{- if .Values.global.cloudCredentials.openai.apiKey }}
 - name: UNO_GENAI_PLATFORM_OPENAI_API_KEY
   valueFrom:
     secretKeyRef:
+      {{- if kindIs "map" .Values.global.cloudCredentials.openai.apiKey }}
+      {{- include "uno.credential.secretKeyRef" .Values.global.cloudCredentials.openai.apiKey | nindent 6 }}
+      {{- else }}
       name: {{ .Release.Name }}-cloud-credentials
       key: OPEN_AI_SERVICE_APIKEY
-      optional: false
-{{- end }}
+      {{- end }}
+      optional: true
 {{- if .Values.global.cloudCredentials.ollama.baseUrl }}
 - name: UNO_GENAI_PLATFORM_OLLAMA_BASE_URL
   value: {{ .Values.global.cloudCredentials.ollama.baseUrl | quote }}
@@ -1550,14 +1664,120 @@ gcr.io/blackjack-209019/services/uno
       key: OLLAMA_BEARER_TOKEN
       optional: false
 {{- end }}
-{{- if .Values.hclaipilot.rag.sharedKeySecretName }}
-- name: UNO_GENAI_PLATFORM_RAG_URL
-  value: https://{{ .Release.Name }}-rag-service:9999
-- name: UNO_GENAI_PLATFORM_RAG_SHARED_KEY
-  valueFrom:
-    secretKeyRef:
-      name: {{ (tpl ( .Values.hclaipilot.rag.sharedKeySecretName) .)}}
-      key: shared-key
-{{- end }}
+{{- end -}}
+{{/*
+URL of the AI gateway, from the single source of truth agenticFabric.config.aiGateway.
+
+Args: root context (.).
+Returns: "<schema>://<host>:<port>" (each part tpl-rendered).
+Raises: fail via `required` when schema/host/port is missing.
+*/}}
+{{- define "uno.agenticFabricAIGatewayURL" -}}
+{{- $gw := required "agenticFabric.config.aiGateway is required when global.enableAgenticFabric=true" .Values.agenticFabric.config.aiGateway -}}
+{{- $schema := required "agenticFabric.config.aiGateway.schema is required" $gw.schema -}}
+{{- $host := required "agenticFabric.config.aiGateway.host is required" $gw.host -}}
+{{- $port := required "agenticFabric.config.aiGateway.port is required" $gw.port -}}
+{{- printf "%s://%s:%s" (tpl (toString $schema) .) (tpl (toString $host) .) (tpl (toString $port) .) -}}
 {{- end -}}
 
+{{/*
+In-cluster URL of one Agentic Fabric service, derived from what the fabric subchart renders.
+
+Args: (list $root "<key under agenticFabric>"), e.g. (list . "frontendBFF"). The key must name a
+fabric service block with `name` and `port` (policyManager, guardrail, memory, eval, frontendBFF).
+Returns: "<scheme>://<fabric fullname>-<svc.name>:<svc.port>".
+- name:   fabric helper agenticFabric.fullname, so nameOverride/fullnameOverride are honoured.
+- scheme: https unless agenticFabric.certificates.enabled is false (then http); the Service port
+          itself does not change, only the listener behind the named targetPort does.
+- port:   agenticFabric.<key>.port.
+Raises: fail via `required` when the service block or its name/port is missing.
+
+Why not the previous hard-coded "https://<fullName>-agenticfabric-<name>:<port>": it ignored
+certificates.enabled and any fullnameOverride, so it could silently diverge from the Service.
+The subchart context is built exactly as in uno.agenticFabricTLSSecretName. `dig ... true` and
+`required` are used instead of relying on subchart defaults being merged into .Values.agenticFabric.
+Thread-safety: pure function, no shared state.
+*/}}
+{{- define "uno.agenticFabricInternalURL" -}}
+{{- $root := index . 0 -}}
+{{- $key := index . 1 -}}
+{{- $fabric := $root.Values.agenticFabric | default dict -}}
+{{- $svc := required (printf "agenticFabric.%s is required" $key) (index $fabric $key) -}}
+{{- $ctx := dict "Values" $fabric "Chart" (dict "Name" "agenticFabric") "Release" $root.Release "Template" $root.Template "Capabilities" $root.Capabilities -}}
+{{- $scheme := ternary "https" "http" (dig "certificates" "enabled" true $fabric) -}}
+{{- $name := required (printf "agenticFabric.%s.name is required" $key) $svc.name -}}
+{{- $port := required (printf "agenticFabric.%s.port is required" $key) $svc.port -}}
+{{- printf "%s://%s-%s:%s" $scheme (include "agenticFabric.fullname" $ctx) $name (toString $port) -}}
+{{- end -}}
+
+{{/*
+Name of the Agentic Fabric internal TLS leaf Secret (tls.crt, tls.key, ca.crt), so the
+engine can trust the fabric services' HTTPS endpoints.
+
+Delegates to the fabric subchart's own "agenticFabric.tls.cert.name" helper, so the name
+always matches what the subchart creates (fullnameOverride, nameOverride,
+certificates.certSecretName/useCustomizedCert are all honoured). The subchart helper reads
+.Values/.Chart/.Release from its context, so a subchart-shaped context is built here:
+.Values.agenticFabric is the subchart's values (defaults included) and the Chart.Name is
+the dependency alias "agenticFabric", which is what Helm gives the subchart.
+
+Args: root context (.).
+Returns: the Secret name, or "" when global.enableAgenticFabric is false or
+agenticFabric.certificates.enabled is false (no Secret exists then).
+*/}}
+{{- define "uno.agenticFabricTLSSecretName" -}}
+{{- $global := .Values.global | default dict -}}
+{{- $fabric := .Values.agenticFabric | default dict -}}
+{{- $certs := $fabric.certificates | default dict -}}
+{{- if and (eq (toString ($global.enableAgenticFabric | default false)) "true") $certs.enabled -}}
+{{- $ctx := dict "Values" $fabric "Chart" (dict "Name" "agenticFabric") "Release" .Release "Template" .Template "Capabilities" .Capabilities -}}
+{{- include "agenticFabric.tls.cert.name" $ctx -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Guard for the builder <-> bundled Langfuse telemetry auto-wiring. Renders nothing.
+
+Args: root context (.).
+Returns: nothing.
+Raises: fail when
+  (i) agenticAIBuilder.telemetry.autoconfigureLangfuseWithFabric=true but
+      agenticFabric.langfuse.enabled=false: the builder would be auto-wired to a Service that does
+      not exist; or
+  (ii) the builder's hard-coded auto-default host/Secret name differ from what the fabric
+      derives (custom langfuse.fullnameOverride / web port).
+Active only when global.enableAgenticFabric and global.enableAgenticAIBuilder are true AND
+agenticAIBuilder.telemetry.autoconfigureLangfuseWithFabric is true (bool or string) AND both
+agenticAIBuilder.telemetry.inferenceEndpoint and telemetryBaseUrl are empty, i.e. exactly when the
+builder would auto-wire. User-set endpoints win, so the guard is then inactive. Both subcharts must
+render because only then are both template sets loaded; this uses the builder subchart condition
+from Chart.yaml, not the enableAgenticAIBuilder helper (which also treats fabric-on as builder-on).
+
+Why a guard instead of deriving: sibling subcharts cannot read each other's values and Helm cannot
+derive one value from another, so the builder keeps a literal constant and this check turns drift
+into a render error with the fix in the message.
+✅ fails loudly at render time. ❌ the opposite case (flag false, Langfuse on) is the default and
+is deliberately NOT rejected.
+Thread-safety: pure function, no shared state.
+*/}}
+{{- define "uno.agenticFabricLangfuse.validate" -}}
+{{- $global := .Values.global | default dict -}}
+{{- $fabric := .Values.agenticFabric | default dict -}}
+{{- $builder := .Values.agenticAIBuilder | default dict -}}
+{{- if and (eq (toString (get $global "enableAgenticFabric")) "true") (eq (toString (get $global "enableAgenticAIBuilder")) "true") (eq (toString (dig "telemetry" "autoconfigureLangfuseWithFabric" "" $builder)) "true") (empty (toString (dig "telemetry" "inferenceEndpoint" "" $builder))) (empty (toString (dig "telemetry" "telemetryBaseUrl" "" $builder))) -}}
+{{- if not (dig "langfuse" "enabled" false $fabric) -}}
+{{- fail "agenticAIBuilder.telemetry.autoconfigureLangfuseWithFabric is true but agenticFabric.langfuse.enabled is false: the Agentic AI Builder telemetry would be auto-wired to a Langfuse that is not deployed. Set agenticFabric.langfuse.enabled=true, or set agenticAIBuilder.telemetry.autoconfigureLangfuseWithFabric=false." -}}
+{{- end -}}
+{{- $ctx := dict "Values" $fabric "Chart" (dict "Name" "agenticFabric") "Release" .Release "Template" .Template "Capabilities" .Capabilities -}}
+{{- $fabricHost := include "agenticFabric.langfuse.host" $ctx -}}
+{{- $builderHost := include "agenticbuilder.telemetry.langfuseHost" . -}}
+{{- if ne $fabricHost $builderHost -}}
+{{- fail (printf "agenticFabric.langfuse.fullnameOverride/web port resolve to %s but the builder auto-default is %s; set agenticAIBuilder.telemetry.inferenceEndpoint and telemetryBaseUrl explicitly" $fabricHost $builderHost) -}}
+{{- end -}}
+{{- $fabricSecret := include "agenticFabric.langfuse.secretName" $ctx -}}
+{{- $builderSecret := include "agenticbuilder.telemetry.langfuseSecretName" . -}}
+{{- if ne $fabricSecret $builderSecret -}}
+{{- fail (printf "agenticFabric.langfuse secret name resolves to %s but the builder auto-default is %s; set agenticAIBuilder.telemetry.inferenceEndpoint and telemetryBaseUrl explicitly" $fabricSecret $builderSecret) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

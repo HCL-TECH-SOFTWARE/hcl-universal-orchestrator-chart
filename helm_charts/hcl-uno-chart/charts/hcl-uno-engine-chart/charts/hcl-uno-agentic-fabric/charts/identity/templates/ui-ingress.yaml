@@ -1,0 +1,43 @@
+{{- if or .Values.enabled (and .Values.global .Values.global.enableAgntcyIdentity) }}
+{{- if and .Values.ui.enabled .Values.ui.ingress.enabled }}
+{{- $baseDomain := include "identity.baseDomainName" . }}
+{{- $identityHost := printf "%s%s" (.Values.ui.ingress.prefix | default "identity") $baseDomain }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "identity.fullname" . }}-ui
+  labels:
+    {{- include "identity.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ui
+  {{- with .Values.ui.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.ui.ingress.ingressClassName }}
+  ingressClassName: {{ .Values.ui.ingress.ingressClassName }}
+  {{- end }}
+  tls:
+    - hosts:
+        - {{ $identityHost | quote }}
+      secretName: {{ include "identity.fullname" . }}-ui-tls
+  rules:
+    - host: {{ $identityHost | quote }}
+      http:
+        paths:
+          - path: /v1alpha1
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "identity.fullname" . }}-backend
+                port:
+                  number: {{ .Values.backend.service.httpPort }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "identity.fullname" . }}-ui
+                port:
+                  number: {{ .Values.ui.service.port }}
+{{- end }}
+{{- end }}

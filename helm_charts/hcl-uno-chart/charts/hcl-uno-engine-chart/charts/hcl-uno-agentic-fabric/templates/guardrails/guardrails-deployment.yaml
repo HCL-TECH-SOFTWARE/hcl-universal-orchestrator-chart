@@ -1,0 +1,75 @@
+{{- if .Values.guardrail.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-{{ .Values.guardrail.name }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: {{ .Values.guardrail.name }}
+{{- with .Values.certificates.deploymentAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+{{- end }}
+spec:
+  replicas: {{ .Values.guardrail.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "agenticFabric.selectorLabels" . | nindent 6 }}
+      app: {{ .Values.guardrail.name }}
+  template:
+    metadata:
+      labels:
+        {{- include "agenticFabric.labels" . | nindent 8 }}
+        app: {{ .Values.guardrail.name }}
+    spec:
+      {{- include "agenticFabric.podSettings" . | nindent 6 }}
+      {{- include "agenticFabric.pull.secret" . | nindent 6 }}
+      {{- include "agenticFabric.initPostgres" (list . "guardrails") | nindent 6 }}
+      volumes:
+{{- include "agenticFabric.authorization.volumes" (dict "ctx" . "signsSystemJwt" true) | nindent 8 }}
+{{- include "agenticFabric.tls.volumes" . | nindent 8 }}
+      containers:
+        - name: {{ .Values.guardrail.name }}
+          {{- include "agenticFabric.containerSecurityContext" . | nindent 10 }}
+          {{- include "agenticFabric.image" (list . .Values.guardrail) | nindent 10 }}
+          {{- include "agenticFabric.imagePullPolicy" (list . .Values.guardrail) | nindent 10 }}
+          command:
+            - sh
+            - -c
+            - |
+              export ENCODED_PASSWORD=$(python -c "import urllib.parse, os; print(urllib.parse.quote(os.environ['POSTGRES_PASSWORD']))")
+              export DATABASE_URL="postgresql://$POSTGRES_USER:$ENCODED_PASSWORD@$POSTGRES_HOST:$POSTGRES_PORT/$POSTGRES_DB"
+              DATABASE_URL=$(echo "$DATABASE_URL" | sed 's/%/%%/g') python -m alembic upgrade head && exec /app/serve-listener.sh app.main:app
+          ports:
+            - containerPort: {{ include "agenticFabric.containerPort" (list . 8000) }}
+              name: {{ include "agenticFabric.portName" . }}
+{{- include "agenticFabric.probes" (dict "ctx" . "path" "/health") | nindent 10 }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "agenticFabric.fullname" . }}-common-configmap
+          env:
+{{- include "agenticFabric.postgresEnvConfigWithFallback" (list . "guardrails") | nindent 12 }}
+            - name: GUARDRAILS_PROXY_PORT
+              value: "8000"
+            - name: LITELLM_BASE_URL
+              value: {{ include "agenticFabric.buildURLFromConfig" (list . "aiGateway") | quote }}
+            - name: NEMO_GUARDRAILS_NO_USAGE_STATS
+              value: "true"
+            - name: ENABLE_INPUT_GUARDRAILS
+              value: "true"
+            - name: ENABLE_OUTPUT_GUARDRAILS
+              value: "true"
+            - name: GUARDRAIL_TIMEOUT_SECONDS
+              value: "45.0"
+            - name: GUARDRAIL_FAIL_CLOSED
+              value: "true"
+{{- include "agenticFabric.authorization.env" (dict "ctx" . "signsSystemJwt" true) | nindent 12 }}
+{{- /* TLS_ENV_PREFIX=GUARDRAILS_ comes from the image ENV (guardrails/Dockerfile). */}}
+{{- include "agenticFabric.tls.listenerEnv" (dict "ctx" . "prefix" "GUARDRAILS_" "httpPort" 8000) | nindent 12 }}
+{{- include "agenticFabric.tls.trustEnv" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.guardrail.resources | nindent 12 }}
+          volumeMounts:
+{{- include "agenticFabric.tls.volumeMounts" . | nindent 12 }}
+{{- include "agenticFabric.authorization.volumeMounts" (dict "ctx" . "signsSystemJwt" true) | nindent 12 }}
+{{- end }}

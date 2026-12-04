@@ -1,0 +1,17 @@
+{{- if and .Values.audit .Values.audit.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-{{ .Values.audit.name }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+spec:
+  ports:
+    - port: {{ .Values.audit.port | default 4195 }}
+      targetPort: {{ include "agenticFabric.portName" . }}
+      protocol: TCP
+      name: {{ include "agenticFabric.portName" . }}
+  selector:
+    {{- include "agenticFabric.selectorLabels" . | nindent 4 }}
+    app: {{ .Values.audit.name }}
+{{- end }}

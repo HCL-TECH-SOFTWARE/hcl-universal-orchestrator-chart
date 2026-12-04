@@ -1,0 +1,52 @@
+######################################################################
+# Licensed Materials Property of HCL*
+# (c) Copyright HCL Technologies Ltd. 2026. All rights reserved.
+#
+# * Trademark of HCL Technologies Limited
+######################################################################
+{{/*
+Self-signed bootstrap Issuer + CA Certificate for the fabric internal HTTPS chain.
+Renders nothing when tls is disabled, when the operator supplies the CA keypair
+(certificates.caPairSecretName) or when the operator supplies the signing Issuer (certificates.issuerName).
+
+apiVersion is hard-coded: the Capabilities ladder used by system-jwt-*.yaml renders no
+apiVersion at all under plain `helm template` (no cluster API discovery).
+
+CA privateKey.rotationPolicy is Never: a renewed CA keeps the same key and subject, so
+leaves already issued and every /ca copy keep verifying.
+*/}}
+{{- if and .Values.certificates.enabled (not .Values.certificates.caPairSecretName) (not .Values.certificates.issuerName) }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ include "agenticFabric.tls.selfsigned.name" . }}
+  labels:
+{{ include "agenticFabric.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "agenticFabric.tls.ca.secret.name" . }}
+  labels:
+{{ include "agenticFabric.labels" . | nindent 4 }}
+spec:
+  isCA: true
+  commonName: {{ include "agenticFabric.tls.ca.secret.name" . }}
+  secretName: {{ include "agenticFabric.tls.ca.secret.name" . }}
+  duration: {{ .Values.certificates.caDuration }}
+  renewBefore: {{ .Values.certificates.caRenewBefore }}
+  revisionHistoryLimit: {{ .Values.certificates.revisionHistoryLimit }}
+  subject:
+    organizations:
+      - {{ .Values.certificates.organization }}
+  privateKey:
+    algorithm: RSA
+    size: {{ .Values.certificates.keySize }}
+    encoding: PKCS1
+    rotationPolicy: Never
+  issuerRef:
+    name: {{ include "agenticFabric.tls.selfsigned.name" . }}
+    kind: Issuer
+{{- end }}

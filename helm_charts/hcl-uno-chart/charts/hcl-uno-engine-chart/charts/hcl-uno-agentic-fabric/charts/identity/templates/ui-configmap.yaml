@@ -1,0 +1,28 @@
+{{- if or .Values.enabled (and .Values.global .Values.global.enableAgntcyIdentity) }}
+{{- if .Values.ui.enabled }}
+{{- $baseDomain := include "identity.baseDomainName" . }}
+{{- $identityHost := printf "%s%s" (.Values.ui.ingress.prefix | default "identity") $baseDomain }}
+{{- $apiUrl := .Values.ui.config.viteApiUrl | default (printf "https://%s" $identityHost) }}
+{{- $OIDCServer := (and .Values.oidc .Values.oidc.serverUrl) | default (and .Values.global .Values.global.oidcServerUrl) | default "https://sltkeycloak.uno.solns.ooguy.com" }}
+{{- $OIDCRealm := (and .Values.oidc .Values.oidc.realm) | default "ASAP" }}
+{{- $oidcIssuer := .Values.ui.config.oidcIssuer | default (and .Values.oidc .Values.oidc.issuerUrl) | default (printf "%s/realms/%s" (trimSuffix "/" $OIDCServer) $OIDCRealm) }}
+{{- $oidcClientId := .Values.ui.config.oidcClientId | default (and .Values.oidc .Values.oidc.clientId) | default "agntcy-ui" }}
+{{- $oidcUi := .Values.ui.config.oidcLoginUrl | default (and .Values.oidc .Values.oidc.loginUrl) | default (trimSuffix "/" $OIDCServer) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "identity.fullname" . }}-ui-configmap
+  labels:
+    {{- include "identity.labels" . | nindent 4 }}
+    app.kubernetes.io/component: ui
+data:
+  VITE_NODE_ENV: "production"
+  VITE_API_URL: {{ $apiUrl | quote }}
+  VITE_APP_CLIENT_PORT: {{ .Values.ui.service.port | quote }}
+  VITE_APP_LOG_LEVEL: "info"
+  VITE_AUTH_TYPE: {{ .Values.ui.config.authType | default "oidc" | quote }}
+  VITE_OIDC_ISSUER: {{ $oidcIssuer | quote }}
+  VITE_OIDC_CLIENT_ID: {{ $oidcClientId | quote }}
+  VITE_OIDC_UI: {{ $oidcUi | quote }}
+{{- end }}
+{{- end }}

@@ -68,6 +68,13 @@ spec:
         - name: https-cert
           secret:
             secretName: {{ include "agenticbuilder.cert.name" $root }}
+        - name: https-cert-ca
+          secret:
+            defaultMode: 0644
+            secretName: {{ include "agenticbuilder.cert.name" $root }}
+            items:
+              - key: ca.crt
+                path: ca.crt
       containers:
         - name: "{{ $fullname }}-{{ $root.Values.runner.name }}"
 {{- include "agenticbuilder.image" (list $root $root.Values.runner) | nindent 10 }}
@@ -79,6 +86,8 @@ spec:
               name: port-{{ default 8000 $root.Values.runner.port }}
               protocol: TCP
           env:
+            - name: UNO_CONSOLE_HOSTNAME
+              value: "{{ $root.Values.agenticFabric.consoleDomainName}}"
             - name: PRODUCT_DEPLOYMENT_ID
               valueFrom:
                 configMapKeyRef:
@@ -103,8 +112,10 @@ spec:
               value: "/$(EXECUTOR_NAME)"
             - name: EXECUTOR_ADDRESS
               value: "$(EXECUTOR_NAME).{{ $fullname }}-{{ $root.Values.runner.name }}-{{ $currentDeploymentType }}-headless.{{ $root.Release.Namespace }}.svc.cluster.local:{{ default 8000 $root.Values.runner.port }}"
-{{- include "agenticbuilder.env.valueOrSecret" (list $root "LANGFUSE_PUBLIC_KEY" "telemetry.langfusePublicKey") | nindent 12 }}
-{{- include "agenticbuilder.env.valueOrSecret" (list $root "LANGFUSE_SECRET_KEY" "telemetry.langfuseSecretKey") | nindent 12 }}
+{{- include "agenticbuilder.telemetry.langfuseKeyEnv" (list $root "LANGFUSE_PUBLIC_KEY" "telemetry.langfusePublicKey" "LANGFUSE_PUBLIC_KEY") | nindent 12 }}
+{{- include "agenticbuilder.telemetry.langfuseKeyEnv" (list $root "LANGFUSE_SECRET_KEY" "telemetry.langfuseSecretKey" "LANGFUSE_SECRET_KEY") | nindent 12 }}
+{{- include "agenticbuilder.env.valueOrSecret" (list $root "ASAP_GATEWAY_JWT_TOKEN" "agenticFabric.gatewayJwtToken") | nindent 12 }}
+{{- include "agenticbuilder.env.valueOrSecret" (list $root "MEM0_API_KEY" "agenticFabric.memory.apiKey") | nindent 12 }}
 {{- include "agenticbuilder.commonssl.env.definition" $root | nindent 12 }}
 {{- include "agenticbuilder.env.valkey.password" $root | nindent 12 }}
 {{- include "agenticbuilder.env.postgres.password" $root | nindent 12 }}
@@ -120,9 +131,8 @@ spec:
             - name: https-cert
               mountPath: "/https"
               readOnly: true
-            - name: https-cert
-              subPath: "ca.crt"
-              mountPath: "/ca/ca.crt"
+            - name: https-cert-ca
+              mountPath: "/ca/https"
               readOnly: true
 {{- include "agenticbuilder.commonssl.volumeMounts.definition" $root | indent 12 }}
 {{- include "agenticbuilder.hclauthorization.volume.mount" $root | indent 12 }}

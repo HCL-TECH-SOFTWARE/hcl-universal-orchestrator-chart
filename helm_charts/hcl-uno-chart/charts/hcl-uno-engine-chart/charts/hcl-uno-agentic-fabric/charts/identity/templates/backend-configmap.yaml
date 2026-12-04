@@ -1,0 +1,38 @@
+{{- if or .Values.enabled (and .Values.global .Values.global.enableAgntcyIdentity) }}
+{{- if .Values.backend.enabled }}
+{{- $vaultHost := .Values.backend.vault.host | default (printf "%s-%s" (include "identity.fullname" .) .Values.vault.name) }}
+{{- $nodeHost := .Values.backend.node.host | default (printf "%s-%s" (include "identity.fullname" .) .Values.node.name) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "identity.fullname" . }}-backend-configmap
+  labels:
+    {{- include "identity.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backend
+data:
+  SERVER_HTTP_HOST: ":{{ .Values.backend.service.httpPort }}"
+  SERVER_GRPC_HOST: ":{{ .Values.backend.service.grpcPort }}"
+  GO_ENV: {{ .Values.backend.goEnv | default "development" | quote }}
+  LOG_LEVEL: "InfoLevel"
+  API_URL: "http://localhost:{{ .Values.backend.service.httpPort }}"
+  DB_HOST: {{ .Values.backend.db.host | quote }}
+  DB_PORT: {{ .Values.backend.db.port | quote }}
+  DB_USERNAME: {{ .Values.backend.db.username | quote }}
+  DB_NAME: {{ .Values.backend.db.name | quote }}
+  DB_USE_SSL: {{ .Values.backend.db.useSsl | quote }}
+  VAULT_HOST: {{ $vaultHost | quote }}
+  VAULT_PORT: {{ .Values.backend.vault.port | quote }}
+  VAULT_USE_SSL: "false"
+  IDENTITY_HOST: {{ $nodeHost | quote }}
+  IDENTITY_PORT: {{ .Values.backend.node.port | quote }}
+  {{- $OIDCServer := (and .Values.oidc .Values.oidc.serverUrl) | default (and .Values.global .Values.global.oidcServerUrl) | default "https://sltkeycloak.uno.solns.ooguy.com" }}
+  {{- $OIDCRealm := (and .Values.oidc .Values.oidc.realm) | default "ASAP" }}
+  {{- $oidcIssuer := .Values.backend.iam.issuer | default (and .Values.oidc .Values.oidc.issuerUrl) | default (printf "%s/realms/%s" (trimSuffix "/" $OIDCServer) $OIDCRealm) }}
+  {{- $userCid := .Values.backend.iam.userCid | default (and .Values.oidc .Values.oidc.clientId) | default "agntcy-ui" }}
+  IAM_ISSUER: {{ $oidcIssuer | quote }}
+  IAM_USER_CID: {{ $userCid | quote }}
+  IAM_USER_CID_CLAIM_NAME: {{ .Values.backend.iam.userCidClaimName | default "azp" | quote }}
+  IAM_AUDIENCE: {{ .Values.backend.iam.audience | default "account" | quote }}
+  IAM_ORGANIZATION: {{ .Values.backend.iam.organization | default "default" | quote }}
+{{- end }}
+{{- end }}

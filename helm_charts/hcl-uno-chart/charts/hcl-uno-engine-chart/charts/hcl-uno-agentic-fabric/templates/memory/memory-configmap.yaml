@@ -1,0 +1,31 @@
+{{- $pg := include "agenticFabric.postgres.service" (list . "memory") | fromYaml }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-memory-configmap
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    vector_store:
+      provider: pgvector
+      config:
+        host: {{ $pg.host }}
+        port: {{ $pg.port }}
+        user: {{ $pg.user }}
+        dbname: {{ $pg.db }}
+        collection_name: {{ $pg.db }}
+        embedding_model_dims: 1536
+    llm:
+      provider: openai
+      config:
+        model: fast-chat
+        temperature: 0.1
+    embedder:
+      provider: openai
+      config:
+        model: text-embedding-3-small
+    scope:
+      allowed_fields:
+        - agent_id
+        - user_id

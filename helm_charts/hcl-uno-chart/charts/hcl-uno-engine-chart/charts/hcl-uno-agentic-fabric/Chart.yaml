@@ -1,0 +1,38 @@
+######################################################################
+# Licensed Materials Property of HCL*
+# (c) Copyright HCL Technologies Ltd. 2026. All rights reserved.
+#
+# * Trademark of HCL Technologies Limited
+######################################################################
+
+apiVersion: v2
+name: hcl-uno-agentic-fabric
+description: HCL UnO Agentic Fabric Runtime Services
+type: application
+version: 1.0.0
+appVersion: 1.0.0
+
+dependencies:
+  - name: dir
+    version: v1.7.0
+    alias: agntcyDir
+    repository: "file://charts/dir"
+    # Gates the whole AGNTCY stack (dir apiserver + its nested Zot). The vendored apiserver chart
+    # declares zot with no condition, so Zot cannot be toggled on its own: to run without the
+    # bundled Zot, disable agntcyDir and point config.ociRegistry / config.agntcy externally.
+    condition: agntcyDir.enabled
+  - name: litellm-helm
+    version: 0.4.1
+    alias: litellm
+    repository: "file://charts/litellm"
+    condition: litellm.enabled
+  - name: identity
+    version: 0.1.0
+    alias: agntcyIdentity
+    repository: "file://charts/identity"
+    condition: agntcyIdentity.enabled
+  - name: langfuse
+    version: 2.2.6
+    alias: langfuse
+    repository: "file://charts/langfuse"
+    condition: langfuse.enabled

@@ -1,0 +1,32 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-common-configmap
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+data:
+  REDIS_HOST: {{ tpl .Values.config.valkey.host . | quote }}
+  REDIS_PORT: {{ tpl (toString .Values.config.valkey.port) . | quote }}
+  
+  VALKEY_HOST: {{ tpl .Values.config.valkey.host . | quote }}
+  VALKEY_PORT: {{ tpl (toString .Values.config.valkey.port) . | quote }}
+
+  
+  # All derived from config.oidc.issuerUrl. OIDC_SERVER_URL must be the realm issuer (not the IdP base):
+  # hcl_authorization appends /.well-known/openid-configuration to it. memory reads OIDC_ISSUER_URL.
+  OIDC_ISSUER_URL: {{ include "agenticFabric.oidc.issuerUrl" . | quote }}
+  OIDC_SERVER_URL: {{ include "agenticFabric.oidc.issuerUrl" . | quote }}
+  OIDC_TOKEN_URL: {{ include "agenticFabric.oidc.tokenUrl" . | quote }}
+  OIDC_CLIENT_ID: {{ tpl (toString .Values.config.oidc.clientId) . | quote }}
+  
+  LANGFUSE_HOST: {{ include "agenticFabric.langfuse.host" . | quote }}
+
+  {{- if and .Values.audit .Values.audit.enabled }}
+  AUDIT_ENABLED: "true"
+  AUDIT_DEFAULT_TENANT_ID: {{ (and .Values.audit.config .Values.audit.config.defaultTenant .Values.audit.config.defaultTenant.id) | default "default" | quote }}
+  AUDIT_DEFAULT_TENANT_NAME: {{ (and .Values.audit.config .Values.audit.config.defaultTenant .Values.audit.config.defaultTenant.name) | default "Default Tenant" | quote }}
+  AUDIT_DEFAULT_SINKS: {{ (and .Values.audit.config .Values.audit.config.defaultTenant .Values.audit.config.defaultTenant.sinks) | default "postgres" | quote }}
+  {{- else }}
+  AUDIT_ENABLED: "false"
+  {{- end }}
+

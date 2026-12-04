@@ -1,0 +1,71 @@
+######################################################################
+# Licensed Materials Property of HCL*
+# (c) Copyright HCL Technologies Ltd. 2026. All rights reserved.
+#
+# * Trademark of HCL Technologies Limited
+######################################################################
+{{/*
+Single leaf Certificate shared by every TLS-serving fabric pod (the agenticbuilder
+single-leaf pattern). Renders nothing when tls is disabled or the leaf Secret is
+supplied by the operator (certificates.useCustomizedCert).
+
+Trade-off: one leaf means a compromised pod key can impersonate the other fabric
+services; one Certificate per service was rejected to mirror agenticbuilder.
+
+Services covered: policy-manager, guardrails, memory, eval-service, frontend-bff and
+audit-consumer. The prerequisites (litellm, zot, dir apiserver, identity) are deliberately absent:
+they run plaintext because their vendored charts cannot take this certificate through values (see
+README, "Prerequisites and TLS").
+
+dnsNames: four forms per enabled service (<svc>, <svc>.<ns>, <svc>.<ns>.svc,
+<svc>.<ns>.svc.<clusterDomain>). Pod-IP/localhost SANs are omitted: kubelet httpGet HTTPS
+probes do not verify the certificate.
+Plus the frontend-bff Route host when it is passthrough with an explicit host (OpenShift only).
+*/}}
+{{- if and .Values.certificates.enabled (not .Values.certificates.useCustomizedCert) }}
+{{- $ns := .Release.Namespace }}
+{{- $domain := .Values.clusterDomain }}
+{{- $fn := include "agenticFabric.fullname" . }}
+{{- $services := list (dict "on" .Values.policyManager.enabled "name" .Values.policyManager.name) (dict "on" .Values.guardrail.enabled "name" .Values.guardrail.name) (dict "on" .Values.memory.enabled "name" .Values.memory.name) (dict "on" .Values.eval.enabled "name" .Values.eval.name) (dict "on" .Values.frontendBFF.enabled "name" .Values.frontendBFF.name) (dict "on" (and .Values.audit .Values.audit.enabled) "name" .Values.audit.name) }}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "agenticFabric.tls.cert.name" . }}
+  labels:
+{{ include "agenticFabric.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "agenticFabric.tls.cert.name" . }}
+  duration: {{ .Values.certificates.duration }}
+  renewBefore: {{ .Values.certificates.renewBefore }}
+  revisionHistoryLimit: {{ .Values.certificates.revisionHistoryLimit }}
+  subject:
+    organizations:
+      - {{ .Values.certificates.organization }}
+  commonName: {{ $fn }}
+  isCA: false
+  # Explicit usages: cert-manager's defaults are not guaranteed stable across versions.
+  usages:
+    - server auth
+    - client auth
+  privateKey:
+    algorithm: RSA
+    size: {{ .Values.certificates.keySize }}
+    encoding: PKCS1
+    rotationPolicy: Always
+  dnsNames:
+{{- range $services }}
+{{- if .on }}
+{{- $svc := printf "%s-%s" $fn .name }}
+    - {{ $svc }}
+    - {{ $svc }}.{{ $ns }}
+    - {{ $svc }}.{{ $ns }}.svc
+    - {{ $svc }}.{{ $ns }}.svc.{{ $domain }}
+{{- end }}
+{{- end }}
+{{- with include "agenticFabric.route.frontendBFF.leafSAN" . }}
+    - {{ . }}
+{{- end }}
+  issuerRef:
+    name: {{ include "agenticFabric.tls.issuer.name" . }}
+    kind: Issuer
+{{- end }}

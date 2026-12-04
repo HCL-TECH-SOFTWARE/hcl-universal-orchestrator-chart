@@ -1,0 +1,16 @@
+{{- /* Renders nothing; fails fast on renamed/removed values keys (fabric chart cleanup 2026-11). */ -}}
+{{- include "agenticFabric.migration.validate" . -}}
+{{- /* Renders nothing; only runs the AI gateway consistency guard. */ -}}
+{{- include "agenticFabric.validateAIGateway" . -}}
+{{- /* Renders nothing; runs the PostgreSQL values validation (see agenticFabric.postgres.validate). */ -}}
+{{- include "agenticFabric.postgres.validate" . -}}
+{{- /* Renders nothing; guards the optional bundled Langfuse quick install. */ -}}
+{{- include "agenticFabric.langfuse.validate" . -}}
+{{- /* Renders nothing; guards the optional bundled OPA quick install. */ -}}
+{{- include "agenticFabric.opa.validate" . -}}
+{{- /* Renders nothing; guards agntcyDir.enabled=false (external Zot / apiserver required). */ -}}
+{{- include "agenticFabric.agntcyDir.validate" . -}}
+{{- /* Renders nothing; guards config.oidc.issuerUrl and the LiteLLM OIDC ConfigMap wiring. */ -}}
+{{- include "agenticFabric.oidc.validate" . -}}
+{{- /* Renders nothing; guards OpenShift Route values (only when Routes render). */ -}}
+{{- include "agenticFabric.routes.validate" . -}}

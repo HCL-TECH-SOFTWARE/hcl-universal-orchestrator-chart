@@ -1,0 +1,23 @@
+######################################################################
+# Licensed Materials Property of HCL*
+# (c) Copyright HCL Technologies Ltd. 2026. All rights reserved.
+#
+# * Trademark of HCL Technologies Limited
+######################################################################
+{{/*
+CA Issuer that signs the fabric leaf Certificate from the CA keypair Secret
+(chart-created, or certificates.caPairSecretName). Renders nothing when tls is disabled or the
+operator supplies the Issuer (certificates.issuerName). The Secret must live in the release
+namespace (cert-manager requirement for namespaced Issuers).
+*/}}
+{{- if and .Values.certificates.enabled (not .Values.certificates.issuerName) }}
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ include "agenticFabric.tls.issuer.name" . }}
+  labels:
+{{ include "agenticFabric.labels" . | nindent 4 }}
+spec:
+  ca:
+    secretName: {{ include "agenticFabric.tls.ca.secret.name" . }}
+{{- end }}

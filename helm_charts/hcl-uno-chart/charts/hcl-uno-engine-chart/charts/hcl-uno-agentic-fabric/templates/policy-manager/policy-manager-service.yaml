@@ -1,0 +1,17 @@
+{{- if .Values.policyManager.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-{{ .Values.policyManager.name }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+spec:
+  ports:
+    - port: {{ .Values.policyManager.port }}
+      targetPort: {{ include "agenticFabric.portName" . }}
+      protocol: TCP
+      name: {{ include "agenticFabric.portName" . }}
+  selector:
+    {{- include "agenticFabric.selectorLabels" . | nindent 4 }}
+    app: {{ .Values.policyManager.name }}
+{{- end }}

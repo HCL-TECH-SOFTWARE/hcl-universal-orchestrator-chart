@@ -1,0 +1,63 @@
+######################################################################
+# Licensed Materials Property of HCL*
+# (c) Copyright HCL Technologies Ltd. 2019, 2024. All rights reserved.
+#
+# * Trademark of HCL Technologies Limited
+######################################################################
+{{/*
+Certificate for the Fabric system-token (iss=asap-system) RSA signing
+keypair. Renders nothing when systemJwt is disabled or a pre-provisioned
+Secret is supplied via useCustomizedCert. Still renders when
+systemJwt.issuerName is set (referencing that external Issuer instead of
+the self-signed one from system-jwt-issuer.yaml).
+*/}}
+{{- if and .Values.systemJwt.enabled (not .Values.systemJwt.useCustomizedCert) }}
+{{- if .Capabilities.APIVersions.Has "cert-manager.io/v1"}}
+apiVersion: cert-manager.io/v1
+{{- else if .Capabilities.APIVersions.Has "certmanager.k8s.io/v1"}}
+apiVersion: certmanager.k8s.io/v1
+{{- else if .Capabilities.APIVersions.Has "cert-manager.io/v1alpha2" }}
+apiVersion: cert-manager.io/v1alpha2
+{{- else if .Capabilities.APIVersions.Has "certmanager.k8s.io/v1alpha1"}}
+apiVersion: certmanager.k8s.io/v1alpha1
+{{- end }}
+kind: Certificate
+metadata:
+  name: {{ include "agenticFabric.systemJwt.cert.name" . }}
+  labels:
+{{ include "agenticFabric.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "agenticFabric.systemJwt.cert.name" . }}
+  duration: {{ .Values.systemJwt.duration }} # 90d
+  renewBefore: {{ .Values.systemJwt.renewBefore }} # 15d
+{{- if or ( .Capabilities.APIVersions.Has "cert-manager.io/v1" ) ( .Capabilities.APIVersions.Has "certmanager.k8s.io/v1" ) }}
+  subject:
+    organizations:
+      - {{ .Values.systemJwt.organization }}
+{{- else if or ( .Capabilities.APIVersions.Has "certmanager.k8s.io/v1alpha1" ) ( .Capabilities.APIVersions.Has "cert-manager.io/v1alpha2" ) }}
+  organization:
+  - {{ .Values.systemJwt.organization }}
+{{- end }}
+  commonName: {{ .Values.systemJwt.commonName }}
+  isCA: false
+{{- if or ( .Capabilities.APIVersions.Has "certmanager.k8s.io/v1alpha1" ) ( .Capabilities.APIVersions.Has "cert-manager.io/v1alpha2" )  }}
+{{- if not ( .Capabilities.APIVersions.Has "cert-manager.io/v1" )  }}
+  keySize: {{ .Values.systemJwt.keySize }}
+  keyAlgorithm: rsa
+  keyEncoding: pkcs1
+{{- end }}
+{{- end }}
+  usages:
+    - server auth
+    - client auth
+  privateKey:
+    rotationPolicy: Always
+{{- if ( .Capabilities.APIVersions.Has "cert-manager.io/v1")  }}
+    size: {{ .Values.systemJwt.keySize }}
+    algorithm: RSA
+    encoding: PKCS1
+{{- end }}
+  issuerRef:
+    name: {{ include "agenticFabric.systemJwt.issuer.name" . }}
+    kind: Issuer
+{{- end }}

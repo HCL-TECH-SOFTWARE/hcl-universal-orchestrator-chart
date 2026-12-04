@@ -9,12 +9,12 @@ metadata:
     deployment-name: {{ include "common.postgres.fullname" .  }} 
     name: {{ include "common.postgres.fullname" . }} 
     pg-cluster: {{ include "common.postgres.fullname" .  }} 
-    pgo-version: 2.7.0
+    pgo-version: 3.0.0
     pgouser: admin
     app.kubernetes.io/name: pg-db
-    helm.sh/chart: pg-db-2.7.0
+    helm.sh/chart: pg-db-3.0.0
     app.kubernetes.io/instance: {{ .Release.Name }}
-    app.kubernetes.io/version: "2.7.0"
+    app.kubernetes.io/version: "3.0.0"
     app.kubernetes.io/managed-by: Helm
   name: {{ include "common.postgres.fullname" .  }} 
 spec:
@@ -97,6 +97,8 @@ spec:
 
   backups:
     enabled: false
+    pgbackrest:
+      image: percona/percona-postgresql-operator:2.7.0-ppg17-pgbackrest
 {{- if .Values.pgdb.patroni }}
   patroni:
     {{- if .Values.pgdb.patroni.syncPeriodSeconds }}

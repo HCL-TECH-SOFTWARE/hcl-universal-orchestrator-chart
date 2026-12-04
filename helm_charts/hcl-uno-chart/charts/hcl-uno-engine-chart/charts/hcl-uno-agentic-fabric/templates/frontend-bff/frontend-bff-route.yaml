@@ -1,0 +1,38 @@
+{{- if include "agenticFabric.route.on" (list . "frontendBFF") }}
+{{- $r := .Values.routes.frontendBFF -}}
+{{- $termination := include "agenticFabric.route.frontendBFF.termination" . -}}
+{{- $host := include "agenticFabric.route.frontendBFF.host" . -}}
+######################################################################
+# Licensed Materials Property of HCL*
+# (c) Copyright HCL Technologies Ltd. 2026. All rights reserved.
+#
+# * Trademark of HCL Technologies Limited
+######################################################################
+{{/* OpenShift Route to frontend-bff. Termination/validation rules: see agenticFabric.routes.validate. */}}
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-{{ .Values.frontendBFF.name }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: {{ .Values.frontendBFF.name }}
+  {{- include "agenticFabric.route.annotations" (list . $r) | nindent 2 }}
+spec:
+  {{- with $host }}
+  host: {{ . | quote }}
+  {{- end }}
+  to:
+    kind: Service
+    name: {{ include "agenticFabric.fullname" . }}-{{ .Values.frontendBFF.name }}
+    weight: 100
+  port:
+    targetPort: {{ include "agenticFabric.portName" . }}
+  tls:
+    termination: {{ $termination }}
+    insecureEdgeTerminationPolicy: None
+    {{- if eq $termination "reencrypt" }}
+    destinationCACertificate: |-
+      {{- $r.destinationCACertificate | trim | nindent 6 }}
+    {{- end }}
+  wildcardPolicy: None
+{{- end }}

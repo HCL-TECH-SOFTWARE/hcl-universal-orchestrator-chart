@@ -1,0 +1,69 @@
+{{- /*
+Bundled OPA (dev only): single replica, plain HTTP on 8181, config from <fn>-opa-config.
+Probes use /health?exclude_plugin=discovery so the pod stays Ready while policy-manager is still
+starting (discovery downloads are retried by OPA).
+Config is mounted at /etc/opa to avoid colliding with the ServiceAccount token mount.
+checksum/opa-config restarts the pod on config change (hot reload is not assumed).
+*/ -}}
+{{- if and .Values.opa .Values.opa.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-opa
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: opa
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "agenticFabric.selectorLabels" . | nindent 6 }}
+      app: opa
+  template:
+    metadata:
+      labels:
+        {{- include "agenticFabric.labels" . | nindent 8 }}
+        app: opa
+      annotations:
+        checksum/opa-config: {{ include (print $.Template.BasePath "/opa/opa-configmap.yaml") . | sha256sum }}
+    spec:
+      {{- include "agenticFabric.podSettings" . | nindent 6 }}
+      {{- include "agenticFabric.pull.secret" . | nindent 6 }}
+      containers:
+        - name: opa
+          {{- include "agenticFabric.containerSecurityContext" . | nindent 10 }}
+          {{- include "agenticFabric.image" (list . .Values.opa) | nindent 10 }}
+          {{- include "agenticFabric.imagePullPolicy" (list . .Values.opa) | nindent 10 }}
+          args:
+            - run
+            - --server
+            - --addr=:8181
+            - --config-file=/etc/opa/opa-config.yaml
+          ports:
+            - name: http
+              containerPort: 8181
+          livenessProbe:
+            httpGet:
+              path: /health?exclude_plugin=discovery
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /health?exclude_plugin=discovery
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.opa.resources | nindent 12 }}
+          volumeMounts:
+            - name: opa-config
+              mountPath: /etc/opa
+              readOnly: true
+{{- include "agenticFabric.tls.caVolumeMount" . | nindent 12 }}
+      volumes:
+        - name: opa-config
+          configMap:
+            name: {{ include "agenticFabric.fullname" . }}-opa-config
+{{- include "agenticFabric.tls.caVolume" . | nindent 8 }}
+{{- end }}

@@ -1,0 +1,30 @@
+{{- if and .Values.ingress.enabled .Values.frontendBFF.enabled }}
+{{- $baseDomain := include "agenticFabric.baseDomainName" . -}}
+{{- $bffHost := printf "%s%s" (.Values.frontendBFF.ingressPrefix | default "bff") $baseDomain -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-{{ .Values.frontendBFF.name }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+  {{- include "agenticFabric.ingressAnnotations" . | nindent 2 }}
+spec:
+  {{- if .Values.ingress.ingressClassName }}
+  ingressClassName: {{ .Values.ingress.ingressClassName }}
+  {{- end }}
+  tls:
+    - hosts:
+        - {{ $bffHost | quote }}
+      secretName: {{ include "agenticFabric.fullname" . }}-{{ .Values.frontendBFF.name }}-tls
+  rules:
+    - host: {{ $bffHost | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: ImplementationSpecific
+            backend:
+              service:
+                name: {{ include "agenticFabric.fullname" . }}-{{ .Values.frontendBFF.name }}
+                port:
+                  name: {{ include "agenticFabric.portName" . }}
+{{- end }}

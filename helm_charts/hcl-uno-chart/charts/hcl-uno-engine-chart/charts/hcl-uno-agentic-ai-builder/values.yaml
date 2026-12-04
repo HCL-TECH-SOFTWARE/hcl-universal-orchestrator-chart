@@ -32,6 +32,14 @@ common:
     # cpuAverageUtilization triggers autoscaler when average CPU usage exceeds this percentage.
     # Only applies when HPA is enabled.
     cpuAverageUtilization: 200
+  # Default workload update strategy for all Deployments, can be overridden at the service level.
+  # NOTE: `Recreate` tears down every pod before starting new ones and ignores the PodDisruptionBudget,
+  # because rollouts delete pods directly instead of going through the Eviction API.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 25%
+      maxSurge: 25%
   # Pod Disruption Budget Configuration
   podDisruptionBudget:
     # enabled specifies whether a PodDisruptionBudget is enabled. Supported values are true and false.
@@ -59,6 +67,13 @@ common:
     valkeyIAMScopes: "https://www.googleapis.com/auth/cloud-platform"
     valkeyClusterModeEnabled: "false"
     valkeyApplicationPrefix: "agenticbuilder"
+    # Only the *SecretName/*SecretKey form below is supported for cert-manager-backed
+    # rotation; setting inline cert/certKey/certCa/ca *values* here has no effect
+    # (no volume or mount is rendered without a matching *SecretName).
+    # The four files (tls.crt, tls.key, certCA.crt, ca.crt) are projected into a
+    # single directory (/security/valkey) with no subPath, so cert-manager
+    # renewals propagate to the file on disk automatically within the kubelet's
+    # sync window (~60-90s with the default Watch strategy).
     ssl:
       enabled: "false"
       # Client Configuration for Mutual TLS
@@ -69,7 +84,7 @@ common:
       certKeySecretName: ""
       #By default the SecretKey is "tls.key", you can override it by specifying the
       certKeySecretKey: ""
-      
+
       certKeyPassword: ""
       # Optional CA for Mutual TLS, If not provided the trustore CA will be used
       certCaSecretName: ""
@@ -116,6 +131,13 @@ common:
     postgresAdminPasswordSecretKey: "password"
 
     # SSL Configuration for Postgres connection
+    # Only the *SecretName/*SecretKey form below is supported for cert-manager-backed
+    # rotation; setting inline cert/certKey/certCa/ca *values* here has no effect
+    # (no volume or mount is rendered without a matching *SecretName).
+    # The four files (tls.crt, tls.key, certCA.crt, ca.crt) are projected into a
+    # single directory (/security/postgres) with no subPath, so cert-manager
+    # renewals propagate to the file on disk automatically within the kubelet's
+    # sync window (~60-90s with the default Watch strategy).
     ssl:
       enabled: "false"
       # Client Configuration for Mutual TLS
@@ -150,6 +172,13 @@ common:
     timeout: "30"
     scheme: "https"
     # SSL Client Configuration
+    # Only the *SecretName/*SecretKey form below is supported for cert-manager-backed
+    # rotation; setting inline cert/certKey/certCa/ca *values* here has no effect
+    # (no volume or mount is rendered without a matching *SecretName).
+    # The four files (tls.crt, tls.key, certCA.crt, ca.crt) are projected into a
+    # single directory (/security/client) with no subPath, so cert-manager
+    # renewals propagate to the file on disk automatically within the kubelet's
+    # sync window (~60-90s with the default Watch strategy).
     ssl:
       enabled: "true"
       # Client Configuration for Mutual TLS
@@ -201,7 +230,8 @@ ams:
   #Image name
   imageName: hcl-agentic-ams
   proxyURL: ""
-  # Deployment strategy
+  # Optional override. If null, common.strategy is used.
+  strategy: null
   port: 8080
   autoscaler:
     # Optional override. If null, common.autoscaler.enabled is used.
@@ -236,9 +266,8 @@ credentialManager:
   #Image name
   imageName: hcl-agentic-cm
   proxyURL: ""
-  # Deployment strategy
-  strategy:
-    type: Recreate
+  # Optional override. If null, common.strategy is used.
+  strategy: null
   # The port on which the core service will be exposed
   port: 8000
   autoscaler:
@@ -319,8 +348,26 @@ iaa:
   proxyURL: ""
 
 telemetry:
-    # To enable telemetry
-    enableTelemetry: "false"
+    # "true"/"false"; empty = auto: "true" when auto-wired to the bundled Agentic Fabric Langfuse, else "false"
+    enableTelemetry: ""
+    # Auto-wiring to the bundled Agentic Fabric Langfuse (opt-in, default false). Applies ONLY when
+    # global.enableAgenticFabric=true AND autoconfigureLangfuseWithFabric=true AND both inferenceEndpoint and
+    # telemetryBaseUrl are empty
+    # (endpoints default as a pair; any user-set endpoint turns the whole auto-wiring off). Then:
+    #   INFERENCE_ENDPOINT = http://langfuse-web:3000/api/public/otel/v1/traces
+    #   TELEMETRY_BASE_URL = http://langfuse-web:3000/api/public/otel/v1/metrics (Langfuse accepts but DISCARDS metrics)
+    #   ENABLE_TELEMETRY   = "true" (when enableTelemetry is empty)
+    #   LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY = secretKeyRef to Secret langfuse-quickinstall (keys LANGFUSE_PUBLIC_KEY /
+    #   LANGFUSE_SECRET_KEY), only when all four langfuse key fields below are empty (keys default as a pair).
+    # Langfuse OTLP is HTTP only: telemetryTraceProtocol / telemetryMetricsProtocol must be "http" (render fails otherwise).
+    # A standalone builder is wired only if the user sets BOTH global.enableAgenticFabric=true and the flag. User-set non-empty values always win.
+    # Only set the flag to true when agenticFabric.langfuse.enabled is true: the umbrella/engine charts fail the
+    # render otherwise (while no endpoints are set). Enabling it on an existing install restarts the runner pods
+    # (ConfigMap + env change) and turns telemetry on.
+    # Unconfirmed runner assumptions (verify before relying on it): the runner treats the two endpoints as full
+    # signal URLs, builds Basic auth from the two Langfuse keys, and maps protocol "http" to an HTTP OTLP exporter.
+    # true/false (bool or string accepted): enable the auto-wiring described above
+    autoconfigureLangfuseWithFabric: false
     # The endpoint for traces 
     inferenceEndpoint : ""
     # The base URL for metrics
@@ -350,13 +397,13 @@ telemetry:
     # Optional Langfuse credentials for OTLP trace export. Prefer the SecretName/SecretKey form for production.
     # Langfuse Public Key (used for trace export)
     langfusePublicKey: ""
-    # Optional Secret reference for Langfuse Public Key (used if langfusePublicKey is not set)
+    # Optional Secret reference for Langfuse Public Key (takes precedence over the literal key)
     langfusePublicKeySecretName: ""
     # Optional Secret key for Langfuse Public Key (default: "public-key")
     langfusePublicKeySecretKey: "public-key"
     # Langfuse Secret Key (used for trace export)
     langfuseSecretKey: ""
-    # Optional Secret reference for Langfuse Secret Key (used if langfuseSecretKey is not set)
+    # Optional Secret reference for Langfuse Secret Key (takes precedence over the literal key)
     langfuseSecretKeySecretName: ""
     # Optional Secret key for Langfuse Secret Key (default: "secret-key")
     langfuseSecretKeySecretKey: "secret-key"
@@ -394,9 +441,9 @@ authorization:
 # Configuration for the images used in the deployment
 image:
   # The registry where the image is hosted
-  repository: hclcr.io/uno
+  repository: wa-registry.prod.hclpnp.com/maestro-dev
   # The tag/version of the images
-  tag: 2.1.6.0
+  tag: 2.1.8.0
   # The Pull Policy for the images
   imagePullPolicy: Always
 
@@ -447,6 +494,12 @@ pgdb:
   users:
     - name: postgres
       options: "SUPERUSER"
+    - name: agntcy
+      databases:
+        - agntcy
+    - name: litellm
+      databases:
+        - litellm
 
   resources:
     requests:
@@ -463,3 +516,30 @@ pgdb:
         - hostssl all all all md5 
         - hostssl all all all scram-sha-256
         - hostssl all all all cert
+
+# Agentic Fabric Platform Integration Configuration
+agenticFabric:
+  # Must equal `agenticFabric.config.aiGateway` (<schema>://<host>:<port>). If you change
+  # `agenticFabric.config.aiGateway` (e.g. to use your own LiteLLM), change this value too.
+  gatewayUrl: 'http://{{ include "uno.fullname" . }}-agenticfabric-ai-gateway:4000'
+  gatewaySslVerify: "false"
+  gatewayJwtToken: ""
+  railsUrl: 'https://{{ include "uno.fullname" . }}-agenticfabric-guardrails:8443/v1'
+  agntcy:
+    enabled: "true"
+    dirUrl: '{{ include "uno.fullname" . }}-agntcy-apiserver:8888'
+    executorToken: ""
+  # NOTICE: AGNTCY Identity Service is currently in ALPHA release.
+  agntcyIdentity:
+    enabled: "false"
+    serverAddress: 'http://{{ include "uno.fullname" . }}-agntcy-identity-backend:4000'
+  memory:
+    enabled: "true"
+    baseUrl: 'https://{{ include "uno.fullname" . }}-agenticfabric-memory:8443'
+    sslVerify: "false"
+    profilesPath: "/profiles/allowed"
+    apiKey: ""
+    recallLimit: "5"
+  # This value must be the same ingress host as used for the console service
+  # It must be equal to the value of <deployment.console.ingressPrefix> + <ingress.baseDomainName> 
+  consoleDomainName: "console.k8s.uat.uno"

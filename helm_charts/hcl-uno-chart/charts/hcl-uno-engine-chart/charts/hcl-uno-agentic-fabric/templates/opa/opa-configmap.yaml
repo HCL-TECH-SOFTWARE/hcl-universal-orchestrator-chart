@@ -1,0 +1,34 @@
+{{- /*
+OPA configuration for the optional bundled OPA quick install (dev only).
+Policies come from the fabric policy-manager discovery endpoint (CLEAN_PREREQUISITE.md section 6):
+the discovery response names the shared Zot as the bundle service, so no Rego and no static OCI
+service entry are needed here. A ConfigMap (not a Secret) because no credential is involved.
+The tls block is only emitted for an https bundle server while the fabric CA is mounted at /ca.
+*/ -}}
+{{- if and .Values.opa .Values.opa.enabled }}
+{{- $url := include "agenticFabric.opa.bundleServerURL" . }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-opa-config
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: opa
+data:
+  opa-config.yaml: |
+    services:
+      bundle_server:
+        url: {{ $url }}
+        {{- if and (hasPrefix "https://" $url) .Values.certificates.enabled }}
+        tls:
+          ca_cert: /ca/ca.crt
+          system_ca_required: false
+        {{- end }}
+    discovery:
+      name: discovery
+      service: bundle_server
+      resource: api/v1/opa/discovery
+      polling:
+        min_delay_seconds: 1
+        max_delay_seconds: 5
+{{- end }}

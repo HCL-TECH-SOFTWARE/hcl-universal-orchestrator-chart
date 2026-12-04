@@ -1,0 +1,30 @@
+{{- if include "agenticFabric.route.on" (list . "litellm") }}
+{{- $r := .Values.routes.litellm -}}
+######################################################################
+# Licensed Materials Property of HCL*
+# (c) Copyright HCL Technologies Ltd. 2026. All rights reserved.
+#
+# * Trademark of HCL Technologies Limited
+######################################################################
+{{/* Opt-in OpenShift Route to the bundled LiteLLM. edge: LiteLLM serves plain HTTP. Host == BFF_LITELLM_PUBLIC_URL host. */}}
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-litellm
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: litellm
+  {{- include "agenticFabric.route.annotations" (list . $r) | nindent 2 }}
+spec:
+  host: {{ include "agenticFabric.aiGateway.publicHost" . | quote }}
+  to:
+    kind: Service
+    name: {{ tpl .Values.litellm.fullnameOverride . }}
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: None
+  wildcardPolicy: None
+{{- end }}

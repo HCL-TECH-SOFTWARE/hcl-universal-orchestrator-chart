@@ -1,0 +1,23 @@
+{{- /*
+LiteLLM OIDC settings, derived from the single config.oidc.issuerUrl.
+Why a ConfigMap and not litellm.envVars: the vendored LiteLLM chart tpl's envVars in SUBCHART
+context, which cannot read the parent's config.oidc; literals there would duplicate the issuer.
+Hooked in through litellm.environmentConfigMaps (the same pattern as litellm-opa-configmap.yaml;
+agenticFabric.oidc.validate fails the render when the list lacks this ConfigMap).
+env beats envFrom: a leftover litellm.envVars entry for these keys would silently shadow the
+derived value, so the migration guard rejects both keys. Extra internal issuers go through
+config.oidc.extraIssuers.
+NOTE: the vendored pod template cannot carry a checksum annotation, so after changing
+config.oidc run `kubectl rollout restart deploy/<release>-agenticfabric-ai-gateway`.
+*/ -}}
+{{- if .Values.litellm.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agenticFabric.litellm.oidcConfigMapName" . }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+data:
+  LITELLM_AUTH_JWT_OIDC_DISCOVERY_URL: {{ include "agenticFabric.oidc.discoveryUrl" . | quote }}
+  LITELLM_AUTH_JWT_AGENTICBUILDER_ISSUERS: {{ include "agenticFabric.oidc.litellmIssuersJson" . | quote }}
+{{- end }}

@@ -1,0 +1,93 @@
+{{- if .Values.migrationJob.enabled }}
+# This job runs the prisma migrations for the LiteLLM DB.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "litellm.fullname" . }}-migrations
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation # delete old migration on a new deploy in case the migration needs to make updates
+    checksum/config: {{ toYaml .Values | sha256sum }}
+spec:
+  ttlSecondsAfterFinished: {{ .Values.migrationJob.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      annotations:
+        {{- with .Values.migrationJob.annotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: prisma-migrations
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default (printf "main-%s" .Chart.AppVersion) }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- if .Values.db.useExisting }}
+          command:
+            - python
+            - -c
+            - |
+              import os
+              import sys
+              from urllib.parse import quote
+
+              username = os.environ["DATABASE_USERNAME"]
+              password = os.environ["DATABASE_PASSWORD"]
+              scheme, separator, remainder = os.environ["DATABASE_URL"].partition("://")
+              credentials = f"{username}:{password}@"
+              if separator and remainder.startswith(credentials):
+                  encoded_credentials = f"{quote(username, safe='')}:{quote(password, safe='')}@"
+                  os.environ["DATABASE_URL"] = scheme + separator + encoded_credentials + remainder[len(credentials):]
+              os.execv(sys.executable, [sys.executable, "litellm/proxy/prisma_migration.py"])
+          {{- else }}
+          command: ["python", "litellm/proxy/prisma_migration.py"]
+          {{- end }}
+          workingDir: "/app"
+          env:
+            {{- if .Values.db.useExisting }}
+            - name: DATABASE_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ tpl .Values.db.secret.name . | quote }}
+                  key: {{ tpl .Values.db.secret.usernameKey . | quote }}
+            - name: DATABASE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ tpl .Values.db.secret.name . | quote }}
+                  key: {{ tpl .Values.db.secret.passwordKey . | quote }}
+            - name: DATABASE_HOST
+              value: {{ tpl .Values.db.endpoint . | quote }}
+            - name: DATABASE_NAME
+              value: {{ tpl .Values.db.database . | quote }}
+            - name: DATABASE_URL
+              value: {{ tpl .Values.db.url . | quote }}
+            {{- else }}
+            - name: DATABASE_URL
+              value: postgresql://{{ .Values.postgresql.auth.username }}:{{ .Values.postgresql.auth.password }}@{{ .Release.Name }}-postgresql/{{ .Values.postgresql.auth.database }}
+            {{- end }}
+            - name: DISABLE_SCHEMA_UPDATE
+              value: "false" # always run the migration from the Helm PreSync hook, override the value set
+          {{- with .Values.volumeMounts }}
+          volumeMounts:
+            {{- tpl (toYaml .) $ | nindent 12 }}
+          {{- end }}
+      {{- with .Values.volumes }}
+      volumes:
+        {{- tpl (toYaml .) $ | nindent 8 }}
+      {{- end }}
+      restartPolicy: OnFailure
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  backoffLimit: {{ .Values.migrationJob.backoffLimit }}
+{{- end }}

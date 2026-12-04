@@ -1,0 +1,86 @@
+{{- if .Values.frontendBFF.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-{{ .Values.frontendBFF.name }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: {{ .Values.frontendBFF.name }}
+{{- with .Values.certificates.deploymentAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+{{- end }}
+spec:
+  replicas: {{ .Values.frontendBFF.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "agenticFabric.selectorLabels" . | nindent 6 }}
+      app: {{ .Values.frontendBFF.name }}
+  template:
+    metadata:
+      labels:
+        {{- include "agenticFabric.labels" . | nindent 8 }}
+        app: {{ .Values.frontendBFF.name }}
+    spec:
+      {{- include "agenticFabric.podSettings" . | nindent 6 }}
+      {{- include "agenticFabric.pull.secret" . | nindent 6 }}
+      volumes:
+        - name: contracts-cache
+          emptyDir: {}
+{{- include "agenticFabric.authorization.volumes" (dict "ctx" . "signsSystemJwt" false) | nindent 8 }}
+{{- include "agenticFabric.tls.volumes" . | nindent 8 }}
+      containers:
+        - name: {{ .Values.frontendBFF.name }}
+          {{- include "agenticFabric.containerSecurityContext" . | nindent 10 }}
+          {{- include "agenticFabric.image" (list . .Values.frontendBFF) | nindent 10 }}
+          {{- include "agenticFabric.imagePullPolicy" (list . .Values.frontendBFF) | nindent 10 }}
+          ports:
+            - containerPort: {{ include "agenticFabric.containerPort" (list . 8090) }}
+              name: {{ include "agenticFabric.portName" . }}
+          volumeMounts:
+            - name: contracts-cache
+              mountPath: /var/lib/frontend-bff/contracts
+{{- include "agenticFabric.tls.volumeMounts" . | nindent 12 }}
+{{- include "agenticFabric.authorization.volumeMounts" (dict "ctx" . "signsSystemJwt" false) | nindent 12 }}
+{{- include "agenticFabric.probes" (dict "ctx" . "path" "/health" "readinessPath" "/health/readiness") | nindent 10 }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "agenticFabric.fullname" . }}-common-configmap
+          env:
+            - name: UNO_CONSOLE_HOSTNAME
+              value: "{{ .Values.config.consoleDomainName }}"
+            - name: OPA_POLICY_MANAGER_BASE_URL
+              value: {{ include "agenticFabric.internalURL" (list . "policyManager") | quote }}
+            - name: GUARDRAILS_PROXY_BASE_URL
+              value: {{ include "agenticFabric.internalURL" (list . "guardrail") | quote }}
+            - name: MEM0_API_BASE_URL
+              value: {{ include "agenticFabric.internalURL" (list . "memory") | quote }}
+            - name: EVAL_SERVICE_BASE_URL
+              value: {{ include "agenticFabric.internalURL" (list . "eval") | quote }}
+            - name: AGNTCY_DIRECTORY_URL
+              value: {{ include "agenticFabric.buildURLFromConfig" (list . "agntcy") | quote }}
+            - name: AGNTCY_OCI_REGISTRY_URL
+              value: {{ include "agenticFabric.buildURLFromConfig" (list . "ociRegistry") | quote }}
+            - name: AGNTCY_OCI_REPOSITORY
+              value: {{ .Values.config.ociRegistry.agntcyRepository | quote }}
+            - name: BFF_LITELLM_BASE_URL
+              value: {{ include "agenticFabric.buildURLFromConfig" (list . "aiGateway") | quote }}
+            - name: BFF_LITELLM_PUBLIC_URL
+              value: https://{{ include "agenticFabric.aiGateway.publicHost" . }}
+{{- include "agenticFabric.authorization.env" (dict "ctx" . "signsSystemJwt" false) | nindent 12 }}
+{{- include "agenticFabric.tls.listenerEnv" (dict "ctx" . "prefix" "BFF_" "httpPort" 8090) | nindent 12 }}
+{{- include "agenticFabric.tls.trustEnv" . | nindent 12 }}
+            - name: BFF_CONTRACT_CACHE_DIRECTORY
+              value: "/var/lib/frontend-bff/contracts"
+            - name: BFF_CORS_ENABLED
+              value: {{ .Values.frontendBFF.cors.enabled | default true | quote }}
+            - name: BFF_CORS_ALLOW_WILDCARD_ORIGIN
+              value: "true"
+            - name: BFF_CORS_ALLOWED_ORIGINS
+              value: {{ .Values.frontendBFF.cors.allowedOrigins | default "*" | quote }}
+            - name: ENABLE_AUTHENTICATION
+              value: {{ .Values.frontendBFF.authEnabled | default false | quote }}
+            # OIDC_SERVER_URL comes from the common-configmap (envFrom): single source config.oidc.issuerUrl.
+          resources:
+            {{- toYaml .Values.frontendBFF.resources | nindent 12 }}
+{{- end }}

@@ -188,35 +188,15 @@ spec:
               value: "/config/email-templates/tenant-ready.html"
 {{- end}}
 {{- end}}
-{{- if (($root.Values).global).enableUnoAIPilot }}
-{{- if eq $k "pilot-notification" }}
-            - name : UNO_PILOT_CORE_CLIENT_URL
-              value: https://{{ $root.Release.Name }}-core:5005
-            - name: EXTERNAL_MP_JWT__HTTPS___PILOT_CORE_5005__VERIFY_PUBLICKEY_LOCATION
-              value: https://{{ $root.Release.Name }}-core:5005/jwks
-{{ include "uno.sofy.env.variables" $root | indent 12 }}
-{{ include "uno.oidc.env.variable" $root | indent 12 }}
+{{- if $root.Values.global.enableAgenticFabric}}
+            - name : UNO_AGENTIC_AI_FABRIC_BFF_SERVICE_URL
+              value: {{ include "uno.agenticFabricInternalURL" (list $root "frontendBFF") | quote }}
+            - name: UNO_AGENTIC_AI_FABRIC_MCP_SERVICE_URL
+              value: "{{ include "uno.agenticFabricAIGatewayURL" $root }}"
+            - name: UNO_AGENTIC_AI_FABRIC_LLM_SERVICE_URL
+              value: "{{ include "uno.agenticFabricAIGatewayURL" $root }}"
 {{- end}}
-{{- if or (eq $k "iaa") (eq $k "console-aio") }}
-            - name : UNO_AIPILOT_JWT_ISSUERS
-              value: https://pilot-core:5005
-{{- end}}
-{{- if eq $k "gateway"  }}
-            - name: EXTERNAL_MP_JWT__HTTPS___PILOT_CORE_5005__VERIFY_PUBLICKEY_LOCATION
-              value: https://{{ $root.Release.Name }}-core:5005/jwks
-            - name: UNO_MCP_RESPONSE_TIMEOUT_SECONDS
-              value: "{{ $root.Values.config.mcpServer.responseTimeoutSeconds }}"
-{{- end}}
-{{- if or (eq $k "console") (eq $k "console-aio") }}
-            - name: EXTERNAL_MP_JWT__HTTPS___PILOT_CORE_5005__VERIFY_PUBLICKEY_LOCATION
-              value: https://{{ $root.Release.Name }}-core:5005/jwks
-            - name: UNO_AI_PILOT_CLIENT_URL
-              value: https://{{ $root.Release.Name }}-core:5005
-            - name: UNO_AI_PILOT_NOTIFICATION_URL
-              value: wss://{{ $fullName }}-pilot-notification:8443
-{{- end}}
-{{- end}}
-{{- if $root.Values.global.enableAgenticAIBuilder }}
+{{- if eq "true" (include "uno.enableAgenticAIBuilder" $root) }}
             - name: UNO_AGENTIC_AI_BUILDER_ENABLED
               value: "true"
             - name : UNO_AGENTIC_AI_AMS_SERVICE_URL
@@ -232,7 +212,7 @@ spec:
             - name: UNO_AGENTIC_AI_RUNNER_TEST_WSS_URL
               value: wss://{{ $fullName }}-agentic-{{ $root.Values.agenticAIBuilder.runner.name }}-test:{{ $root.Values.agenticAIBuilder.runner.port }}
 {{- end}}
-{{- if and ($root.Values.global.enableAgenticAIBuilder) (eq $k "iaa") }}
+{{- if and (eq "true" (include "uno.enableAgenticAIBuilder" $root)) (eq $k "iaa") }}
             - name: EXTERNAL_MP_JWT__AGENTIC_AI_BUILDER_SYSTEM__VERIFY_PUBLICKEY_LOCATION
               value: /security/certs/agenticbuilder/tls.crt
 {{- end}}
@@ -312,7 +292,7 @@ spec:
           image:  {{ include "uno.repouno" $root }}/{{ $baseImageName }}{{ $k }}:{{ $root.Values.config.registry.tag }}
           imagePullPolicy: {{ $root.Values.config.registry.pullPolicy }}
 {{ include "uno.containerSecurityContext"  $root | indent 10 }}
-          args: [/bin/sh, -c, 'touch /opt/app/audit/audit.json ;tail -n+1 -F /opt/app/audit/audit.json']
+          args: [/bin/sh, -c, 'touch /opt/app/audit/audit.json ;tail -n+1 -F /opt/app/audit/audit.json 2>/dev/null']
           volumeMounts:
           - name: emptydir
             mountPath: /opt/app/audit
@@ -329,7 +309,7 @@ spec:
           image:  {{ include "uno.repouno" $root }}/{{ $baseImageName }}{{ $k }}:{{ $root.Values.config.registry.tag }}
           imagePullPolicy: {{ $root.Values.config.registry.pullPolicy }}
 {{ include "uno.containerSecurityContext"  $root | indent 10 }}
-          args: [/bin/sh, -c, 'touch /opt/app/audit/errors.json ;tail -n+1 -F /opt/app/audit/errors.json']
+          args: [/bin/sh, -c, 'touch /opt/app/audit/errors.json ;tail -n+1 -F /opt/app/audit/errors.json 2>/dev/null']
           volumeMounts:
           - name: emptydir
             mountPath: /opt/app/audit

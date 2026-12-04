@@ -1,0 +1,20 @@
+{{- /* ClusterIP-only Service for the bundled OPA; named after config.opa.host so consumers need no change. */ -}}
+{{- if and .Values.opa .Values.opa.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ tpl (toString .Values.config.opa.host) . }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: opa
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ .Values.config.opa.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "agenticFabric.selectorLabels" . | nindent 4 }}
+    app: opa
+{{- end }}

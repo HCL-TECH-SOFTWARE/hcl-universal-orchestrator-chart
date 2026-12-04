@@ -1,0 +1,10 @@
+apiVersion: v2
+appVersion: 1.16.0
+dependencies:
+- name: apiserver
+  repository: file://apiserver
+  version: 0.1.0
+description: A Helm chart for Kubernetes
+name: dir
+type: application
+version: v1.7.0

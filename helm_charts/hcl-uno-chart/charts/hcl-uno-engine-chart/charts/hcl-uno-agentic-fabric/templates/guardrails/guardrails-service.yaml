@@ -1,0 +1,17 @@
+{{- if .Values.guardrail.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-{{ .Values.guardrail.name }}
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+spec:
+  ports:
+    - port: {{ .Values.guardrail.port }}
+      targetPort: {{ include "agenticFabric.portName" . }}
+      protocol: TCP
+      name: {{ include "agenticFabric.portName" . }}
+  selector:
+    {{- include "agenticFabric.selectorLabels" . | nindent 4 }}
+    app: {{ .Values.guardrail.name }}
+{{- end }}

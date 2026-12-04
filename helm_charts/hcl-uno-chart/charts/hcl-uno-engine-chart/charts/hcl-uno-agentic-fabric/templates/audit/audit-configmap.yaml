@@ -1,0 +1,12 @@
+{{- if and .Values.audit .Values.audit.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agenticFabric.fullname" . }}-audit-configmap
+  labels:
+    {{- include "agenticFabric.labels" . | nindent 4 }}
+    app: {{ .Values.audit.name }}
+data:
+  redpanda-connect.yaml: |
+{{ .Files.Get "files/redpanda-connect.yaml" | indent 4 }}
+{{- end }}
