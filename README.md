@@ -91,11 +91,20 @@ Core:
  - hcl-uno-toolbox
 
 
-UnO Agentic AI Builder:
+HCL Universal Orchestrator Agentic AI Builder:
 
  - hcl-agentic-ams
  - hcl-agentic-runner
  - hcl-agentic-cm
+
+HCL Universal Orchestrator Agentic Fabric
+
+- hcl-fabric-ai-gateway
+- hcl-fabric-eval-service
+- hcl-fabric-frontend-bff
+- hcl-fabric-guardrail
+- hcl-fabric-memory
+- hcl-fabric-policy-manager
 
 ## Prerequisites
 Before you begin the deployment process, ensure your environment meets the following prerequisites:
@@ -110,7 +119,14 @@ Before you begin the deployment process, ensure your environment meets the follo
 
 **For Agentic AI Builder**
  - Valkey (Redis-compatible): Used as the in-memory data store. Acts as a drop-in replacement for Redis.
- - Percona pgvector: Serves as the primary relational database for storing application data. This prerequisite is optional. The `global.postgres.usePercona` parameter enables the automatic installation of the database. By default, the `global.postgres.usePercona` parameter is set to true. For more information, see [Installing Required Dependencies (Valkey and PostgreSQL) https://help.hcl-software.com/UnO/ContinuousDelivery/UnO%20Agentic%20AI%20Builder/agenticai__installation213.html] 
+ - Percona pgvector: Serves as the primary relational database for storing application data. This prerequisite is optional. The `global.postgres.usePercona` parameter enables the automatic installation of the database. By default, the `global.postgres.usePercona` parameter is set to true. For more information, see [Installing Required Dependencies (Valkey and PostgreSQL)](https://help.hcl-software.com/UnO/ContinuousDelivery/UnO%20Agentic%20AI%20Builder/agenticai__installation213.html).
+
+**For Agentic Fabric**
+
+ - Additional cluster capacity: Ensure sufficient spare CPU, memory, and storage are available in addition to base HCL Universal Orchestrator requirements (6–8 GB RAM, 4 CPU cores, and 20 GB storage without Langfuse; or 12 GB RAM, 6 CPU cores, and 60–120 GB storage with Langfuse enabled). 
+ - No MongoDB or migration dependency: Agentic Fabric is a stand-alone component that does not use MongoDB and does not require database migrations.
+
+   For complete prerequisite and installation details, see the [HCL UnO Agentic Fabric Installation Guide](https://help.hcl-software.com/UnO/ContinuousDelivery/AgenticFabric/installation.html).
 
 **Strongly recommended**
  - Jetstack cert-manager
@@ -146,7 +162,7 @@ The following are prerequisites specific to each supported cloud provider:
 - gcloud SDK (Google command line)
 
 
-## Resources Required
+## Resources required
   
  The following resources correspond to the default values required to manage a production environment. These numbers might vary depending on the environment.
  
@@ -161,9 +177,20 @@ The following are prerequisites specific to each supported cloud provider:
 |**agentic-ams** | CPU : 1, Memory: 250 Mi | CPU 300m, Memory: 500Mi
 |**agentic-runner** | CPU : 1, Memory: 250 Mi | CPU 300m, Memory: 500Mi
 |**agentic-cm** | CPU : 1, Memory: 250 Mi | CPU 300m, Memory: 500Mi
+|**Agentic Fabric (without Langfuse / Core)** | CPU : 4, Memory: 8 GB | CPU 1.6, Memory: 3.5 GB
+|**Agentic Fabric (with Langfuse enabled)** | CPU : 6, Memory: 12 GB | CPU 1.9, Memory: 6.1 GB
 
-No disk space is required for the microservices, however, at least 100 GB are recommended for Kafka and 100 GB for MongoDB. Requirements vary depending on your workload.
+**Notes:** 
+- At idle, `agntcy-apiserver` alone uses approximately 1–1.5 CPU cores (total idle footprint is ~3.5 GB RAM / 1.2–1.6 cores without Langfuse, and ~6.1 GB RAM / 1.6–1.9 cores with Langfuse).
+- No disk space is required for the microservices, however, at least 100 GB are recommended for Kafka and 100 GB for MongoDB. Requirements vary depending on your workload.
 
+### Upgrade & Rollback
+
+1. **Pre-upgrade check:** Verify available cluster CPU, memory, and storage against the [Resources required](#Resources-required) table.
+   Confirm the current release with `helm list -A` command, and back up your `values.yaml` file.
+3. **Upgrade:**
+   ```
+   helm upgrade <release> ./hcl-uno-chart -f values.yaml -n <namespace>
 ## Deploying
 
 Deploying and configuring HCL Universal Orchestrator involves the following high-level steps:
@@ -430,12 +457,6 @@ Although this parameter is not explicitly defined in the default `values.yaml` f
 ⚠️**Important**: This limit is strictly dependent on your Kafka configuration. The maximum request body size for webhooks is capped at 95% of the maximum byte size permitted for Kafka messages. Ensure that the value of webhook.max-size.bytes does not exceed the maximum message size (max.request.size) permitted by your Kafka broker.
 
 
-**UnoAIPilot**
-
-You can enable UnoAIPilot by configuring the **values.yaml** file as follows: 
-		
-		global.enableUnoAIPilot: true
-  
   
 **Agentic AI Builder**
 
@@ -443,6 +464,11 @@ You can enable AgenticBuilder by configuring the **values.yaml** file as follows
 		
 		global.enableAgenticAIBuilder: true
   
+**Agentic Fabric**
+
+You can enable Agentic Fabric by configuring the **values.yaml** file as follows:
+
+		global.enableAgenticFabric: true
 
 **Session timeout**
 
