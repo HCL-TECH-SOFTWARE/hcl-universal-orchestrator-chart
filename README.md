@@ -162,7 +162,7 @@ The following are prerequisites specific to each supported cloud provider:
 - gcloud SDK (Google command line)
 
 
-### Resources required
+## Resources required
   
  The following resources correspond to the default values required to manage a production environment. These numbers might vary depending on the environment.
  
