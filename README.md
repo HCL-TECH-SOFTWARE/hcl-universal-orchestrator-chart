@@ -97,7 +97,7 @@ HCL Universal Orchestrator Agentic AI Builder:
  - hcl-agentic-runner
  - hcl-agentic-cm
 
-HCL Universal Orchestrator Agentic Fabric
+HCL Universal Orchestrator Agentic Fabric:
 
 - hcl-fabric-ai-gateway
 - hcl-fabric-eval-service
@@ -162,7 +162,7 @@ The following are prerequisites specific to each supported cloud provider:
 - gcloud SDK (Google command line)
 
 
-## Resources required
+### Resources required
   
  The following resources correspond to the default values required to manage a production environment. These numbers might vary depending on the environment.
  
@@ -186,7 +186,7 @@ The following are prerequisites specific to each supported cloud provider:
 
 ### Upgrade & Rollback
 
-1. **Pre-upgrade check:** Verify available cluster CPU, memory, and storage against the [Resources required](#Resources-required) table.
+1. **Pre-upgrade check:** Verify available cluster CPU, memory, and storage against the [Resources required](#resources-required) table.
    Confirm the current release with `helm list -A` command, and back up your `values.yaml` file.
 3. **Upgrade:**
    ```
